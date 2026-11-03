@@ -1,0 +1,26 @@
+raw/
+│
+├── backend/
+│   ├── app/
+│   │   ├── main.py
+│   │   ├── api/
+│   │   ├── core/
+│   │   └── schemas/
+│   │
+│   ├── ml_engine/
+│   │   ├── data/
+│   │   ├── preprocessing/
+│   │   ├── training/
+│   │   └── evaluation/
+│   │
+│   └── requirements.txt
+│
+├── frontend/
+│
+├── android/
+│
+├── docker/
+│
+├── tests/
+│
+└── AGENT.md
