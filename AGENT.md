@@ -9,70 +9,46 @@
 
 # 1. Project Vision
 
-Build an **Autonomous ML Engineer**, an intelligent MLOps platform that automates the machine learning lifecycle.
+Build an **Autonomous ML Engineer**, a shared MLOps platform consisting of a web application, an Android application, and one shared backend and database. Both applications use the same authentication system, user-owned datasets, training jobs, experiments, saved models, model versions, and monitoring information. A user can sign in to both applications with the same email and password; changes made in either client are reflected in the other through the shared backend.
 
-The platform should independently perform tasks such as:
-
-- Dataset analysis and validation.
-- Automated data preprocessing.
-- Feature engineering.
-- Algorithm selection.
-- Model training and hyperparameter optimization.
-- Model evaluation and comparison.
-- Experiment tracking.
-- Model deployment support.
-- Data drift and model performance monitoring.
-- Automated retraining workflows.
-
-The objective is to build a realistic, end-to-end autonomous ML platform suitable for a professional software engineering and data science portfolio.
-
-This is not simply an application that trains ML models. The core value is intelligent automation of ML engineering workflows.
+The platform supports dataset management and visualization, configurable initial training, model comparison and explicit model saving, experiment history, operational monitoring, and retraining. Automation should be useful and explainable; do not imply that the platform acts autonomously where a user decision is required.
 
 ---
 
 # 2. Product Architecture
 
-The agreed architecture consists of three major components.
+The product has three clients/services: a web application, an Android application, and a shared backend with a shared database. Both applications authenticate against the same backend and access the same user-owned records. Neither client keeps an independent copy of datasets, models, jobs, experiments, or monitoring state.
 
-## A. Web Dashboard — Primary Interface
+## A. Web Application — Primary Workspace
 
-Technology: React + TypeScript (initial choice).
+Technology: React + TypeScript.
 
-Responsibilities:
+Users can register with username, email, and password, and sign in with email and password. The main sections and their boundaries are:
 
-- Upload and manage datasets.
-- Inspect dataset information and statistical profiles.
-- Configure ML pipelines.
-- Start and monitor training jobs.
-- View preprocessing reports.
-- Compare different ML models.
-- Visualize evaluation metrics.
-- Inspect experiment history.
-- Manage model versions.
-- View monitoring and drift reports.
-- Approve automated retraining when required.
+- **Home:** overview of the user's workspace, including relevant dataset and saved-model information, training activity, and system status; provide clear shortcuts to the other sections.
+- **Datasets:** upload, list, inspect, preview, version, and delete the current user's datasets. Show row and column counts, data types, and available preprocessed versions. Original files are immutable. Preprocessing creates a separate version that is also listed in Datasets (for example, `Customers.csv` and `Customers_preprocessed_v1.csv`).
+- **Visualize:** independently select one of the user's datasets, inspect its columns, choose features and a chart type, configure the chart, and display it. Support Bar, Pie, Histogram, Scatter, Line, Box, and Heatmap charts with options appropriate to the chart (for example, axes, category/value, numerical feature, or selected numerical columns). Visualization does not require model training. History is optional; users can create a visualization without saving it.
+- **Pipeline:** configure and start initial ML training only: select one dataset, choose whether to preprocess, choose classification or regression, select one or more suitable algorithms, review the configuration, and start training. Show initial candidate comparison and candidate selection/save actions in Pipeline results.
+- **Models:** the user's personal collection of candidates they explicitly saved. Show details including algorithm, source dataset, preprocessing configuration, training parameters, evaluation metrics, artifacts, versions, and deployment information if supported. Unsaved candidates are not saved models.
+- **System Monitoring:** operational view of training jobs, progress, notifications, model performance, drift and other alerts, activity history, and retraining of existing saved models. Show retrained candidate comparisons here and let users save selected candidates as new model versions.
 
-The web dashboard is the primary workspace for ML engineers.
+Experiments are automatically created records for training executions, not a main navigation section or separate user-configured workflow. They may be surfaced through training history or monitoring interfaces.
 
-## B. Backend + Autonomous ML Engine — Core Intelligence
+## B. Shared Backend + Autonomous ML Engine — Core Services
 
 Technology: Python + FastAPI.
 
-Responsibilities:
+Responsibilities include:
 
-- Expose REST APIs.
-- Manage datasets and pipeline requests.
-- Validate user configurations.
-- Orchestrate ML workflows.
-- Execute preprocessing.
-- Select suitable algorithms.
-- Train candidate models.
-- Evaluate and rank models.
-- Track experiments.
-- Store model artifacts.
-- Monitor model performance.
-- Detect data drift.
-- Trigger retraining workflows.
+- Register users with username, email, and password; authenticate with email and password; enforce authorization and ownership for every user-owned resource.
+- Associate datasets, visualizations when persisted, jobs, experiments, models, and monitoring records with `user_id`; never expose another user's resources.
+- Expose REST APIs and validate user configurations.
+- Manage datasets and immutable original/preprocessed versions.
+- Process visualization requests independently from training.
+- Orchestrate initial training and operational retraining jobs.
+- Execute leakage-safe preprocessing and training, evaluate selected candidates, and persist experiment records and model artifacts.
+- Save a candidate into the user's Models collection only after explicit user selection; preserve prior model versions.
+- Provide job status, monitoring, drift detection, activity, and notification information to both clients.
 
 Initial ML libraries:
 
@@ -91,110 +67,53 @@ MLOps technologies:
 
 ## C. Android Companion Application
 
-Technology: Kotlin + XML.
+Technology: Kotlin + Jetpack Compose. Compose is used for native Android UI; keep shared application state in ViewModels and expose it with StateFlow.
 
-The Android application is NOT the primary ML workspace.
-
-Its purpose is to provide remote monitoring and control.
+Android is optimized for mobile monitoring and model operations, not for configuring initial training pipelines. It uses the same backend, authentication, database, and user-owned resources as the web application.
 
 Responsibilities:
 
-- Monitor ML pipeline status.
-- Receive notifications about failed jobs.
-- Receive data drift alerts.
-- View model performance summaries.
-- Review monitoring reports.
-- Approve or trigger retraining workflows.
-
-Example:
-
-1. An ML model experiences performance degradation.
-2. The monitoring system detects the issue.
-3. The Android application receives an alert.
-4. The engineer reviews the issue.
-5. The engineer approves retraining.
-6. The backend executes the retraining workflow.
+- Sign in using the same email and password as the web application.
+- View job status/progress, training notifications, model performance, drift alerts, candidate comparisons, and system activity.
+- Initiate retraining of an existing saved model, review retrained candidates, and save selected candidates as new versions.
+- Keep every action synchronized with the web application through the shared backend.
 
 ---
 
 # 3. High-Level System Workflow
 
-Web Dashboard
-      |
-      | REST API
-      |
-FastAPI Backend
-      |
-      v
-Pipeline Orchestrator
-      |
-      v
-Autonomous ML Engine
-      |
-      +---- Data Validation
-      |
-      +---- Data Profiling
-      |
-      +---- Preprocessing
-      |
-      +---- Feature Engineering
-      |
-      +---- Model Selection
-      |
-      +---- Model Training
-      |
-      +---- Model Evaluation
-      |
-      +---- Best Model Selection
-      |
-      v
-MLflow + PostgreSQL
-      |
-      v
-Web Dashboard Results
+```text
+Web application ──┐
+                  ├── Shared REST API / authentication ── Shared services + PostgreSQL
+Android app ──────┘                                      ├── user-owned datasets/versions
+                                                         ├── visualization processing
+                                                         ├── initial training + experiments
+                                                         ├── explicitly saved models/versions
+                                                         └── monitoring/retraining/notifications
+```
 
-Monitoring System
-      |
-      v
-Drift Detection
-      |
-      v
-Android Notifications
-      |
-      v
-Human Approval / Retraining
+Initial training: Pipeline selection and configuration → optional leakage-safe preprocessing → selected algorithms train → candidate metrics are compared in Pipeline results → user selects candidate(s) to save → selected candidate(s) become saved Models. Each training execution creates an experiment record associated with the user and job. Unselected results remain in training/experiment history according to the retention policy.
+
+Visualization: user selects an owned dataset and chart configuration → backend processes and returns the visualization without requiring a training run.
+
+Retraining: System Monitoring selects an existing saved model → a new job trains suitable candidates → candidates are compared in System Monitoring → the user selects candidates to save as new versions. Existing model versions are never overwritten. Web and Android clients observe the same records and state.
 
 ---
 
-# 4. First MVP — End-to-End ML Pipeline
+# 4. Initial Training and Model Lifecycle
 
-The first milestone is to implement one complete working tabular ML pipeline.
+Pipeline is limited to the initial training workflow:
 
-Workflow:
+1. Select one dataset owned by the logged-in user.
+2. Choose **Yes** or **No** for optional preprocessing.
+3. Select Classification or Regression.
+4. Select one or more suitable algorithms.
+5. Review the configuration and start training.
+6. Create a training job and its experiment record automatically.
+7. Train only the selected algorithms, evaluate candidates, and compare their results in Pipeline.
+8. Let the user explicitly choose one or more candidates to save. Only selected candidates enter Models; unselected results remain in training/experiment history under the retention policy.
 
-1. User uploads a CSV dataset.
-2. System validates the dataset.
-3. System identifies:
-   - Missing values.
-   - Duplicate records.
-   - Data types.
-   - Numerical and categorical features.
-   - Potential outliers.
-   - Dataset dimensions.
-4. User selects the target column and problem type.
-5. System performs automated preprocessing.
-6. System splits the dataset into training and testing sets.
-7. System selects suitable candidate algorithms.
-8. Multiple candidate models are trained.
-9. Models are evaluated using appropriate metrics.
-10. Models are ranked.
-11. Best model and experiment results are saved.
-12. Web dashboard displays the results.
-
-Initial supported problem types:
-
-- Classification.
-- Regression.
+For classification, support suitable metrics such as Accuracy, Precision, Recall, F1-score, and Confusion Matrix. For regression, support MAE, MSE, RMSE, and R². The metrics and algorithms offered must match the problem type.
 
 Initial candidate algorithms:
 
@@ -210,9 +129,15 @@ Regression:
 - Random Forest Regressor.
 - XGBoost Regressor.
 
-Model selection must consider the problem type and evaluation metrics.
+Additional algorithms such as Support Vector Machines may be offered only when they are implemented and suitable for the selected problem.
 
-Avoid data leakage and use appropriate preprocessing pipelines.
+If preprocessing is enabled, apply the configured operations, preserve the source, and create/store a distinct preprocessed dataset version in Datasets. Fit every transformation using training data only, use the fitted transformation in that candidate's training/inference pipeline, and save it with the model artifacts. If optional preprocessing is disabled, use the original dataset with only the validation and safe preparation necessary to train. Never overwrite an original or existing preprocessed dataset version.
+
+Experiments are execution records, not saved models. Record user, job, selected dataset, preprocessing choice/configuration, algorithms, training parameters, results, and execution status. Pipeline never manages saved model collections/versions, deployments, operational monitoring, or retraining.
+
+System Monitoring owns operational job visibility and retraining. Retraining starts from an existing saved model, creates a new job, compares retrained candidates in System Monitoring, and saves selected candidates as new model versions without replacing prior versions.
+
+Visualization is a separate dataset workflow and can run without an ML training job.
 
 ---
 
@@ -222,7 +147,7 @@ Avoid data leakage and use appropriate preprocessing pipelines.
 |---|---|
 | Web frontend | React + TypeScript |
 | Backend | Python + FastAPI |
-| Mobile | Kotlin + XML |
+| Mobile | Kotlin + Jetpack Compose |
 | Data processing | Pandas + NumPy |
 | Machine Learning | Scikit-learn |
 | Advanced ML | XGBoost + PyTorch |
@@ -288,30 +213,30 @@ This section describes planned project scope, not implementation status. `PROGRE
 
 ## Phase 1 — Backend Foundation
 
-- Set up Python virtual environment and dependencies.
-- Verify the existing FastAPI application and endpoints; establish schemas, error handling, and reproducible dependencies.
+- Set up Python virtual environment and reproducible dependencies; verify the existing FastAPI application and endpoints.
+- Establish registration/login, authorization, `user_id` ownership, API schemas, error handling, and persistence foundations for the shared web/Android backend.
 
 ## Phase 2 — Autonomous ML Engine
 
-- Implement dataset upload, validation, and profiling.
-- Implement preprocessing, feature engineering, and classification/regression pipelines.
-- Implement model selection, training, evaluation, ranking, and persistence.
+- Implement user-scoped dataset upload, validation, profiling, deletion, and immutable original/preprocessed versions.
+- Implement visualization processing independently of training.
+- Implement the Pipeline-only initial training flow, leakage-safe preprocessing, selected-algorithm training, evaluation/comparison, automatic experiment records, and explicit candidate saving into versioned Models.
 
 ## Phase 3 — Experiment Tracking
 
-- Integrate MLflow for experiment tracking, model artifacts, and experiment comparison.
+- Integrate MLflow for automatic experiment records, model artifacts, and training history. Experiments are not a separate main navigation module.
 
 ## Phase 4 — Web Dashboard
 
-- Build the React + TypeScript dashboard and integrate backend APIs for dataset, pipeline, and experiment workflows.
+- Build the React + TypeScript Home, Datasets, Visualize, Pipeline, Models, and System Monitoring sections, preserving clear responsibility boundaries and integrating shared backend APIs.
 
 ## Phase 5 — Monitoring and Automation
 
-- Integrate Evidently and implement drift/performance monitoring, alerts, retraining workflows, and human approval.
+- Integrate Evidently and implement operational job/performance/drift monitoring, notifications, activity history, and retraining with candidate comparison and explicit new-version saving in System Monitoring.
 
 ## Phase 6 — Android Companion
 
-- Build the Kotlin + XML Android companion for secure remote monitoring, notifications, and retraining approval.
+- Build the Kotlin + Jetpack Compose Android companion using the shared backend/authentication for mobile monitoring, notifications, retraining, candidate comparison, and model-version saving.
 
 ## Phase 7 — Deployment
 
@@ -321,7 +246,7 @@ This section describes planned project scope, not implementation status. `PROGRE
 
 # 8. Development Principles
 
-1. Build real functionality, not just UI mockups.
+1. Build real functionality, not just UI mockups; clearly label UI demonstration data when a backend capability is not yet available.
 2. Develop incrementally.
 3. Verify every implementation milestone.
 4. Do not mark unfinished work as completed.
@@ -330,9 +255,13 @@ This section describes planned project scope, not implementation status. `PROGRE
 7. Write reusable and testable code.
 8. Handle errors and edge cases.
 9. Prevent data leakage during model training.
-10. Prefer explainable automation over exaggerated claims of autonomy.
-11. Avoid unnecessary complexity.
-12. Document important architecture decisions.
+10. Enforce user ownership and authorization for every user-owned resource.
+11. Preserve original datasets and saved model versions; create new versions instead of overwriting.
+12. Keep Pipeline initial-training responsibilities separate from System Monitoring operations and retraining.
+13. Save trained candidates only after explicit user selection.
+14. Prefer explainable automation over exaggerated claims of autonomy.
+15. Avoid unnecessary complexity.
+16. Document important architecture decisions.
 
 The system should gradually evolve from an automated ML pipeline into a more autonomous ML engineering platform.
 
@@ -373,3 +302,4 @@ After completing a task:
 Never claim a feature is implemented unless it has been verified.
 
 Use each documentation file for its defined purpose: `AGENT.md` for project context, architecture, technology stack, conventions, and instructions; `PROGRESS.md` for implementation status, bugs, milestones, dated development history, changed-file records, and the immediate next task; and `MEMORY.md` for accumulated technical knowledge and discoveries.
+₹

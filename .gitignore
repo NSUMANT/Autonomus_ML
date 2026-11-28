@@ -29,3 +29,12 @@ datasets/
 
 # Logs
 *.log
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Android build output and machine-local configuration
+android/.gradle/
+android/local.properties
+android/**/build/
