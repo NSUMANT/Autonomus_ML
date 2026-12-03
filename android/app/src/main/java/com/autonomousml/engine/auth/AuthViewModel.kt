@@ -2,26 +2,29 @@ package com.autonomousml.engine.auth
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.delay
+import com.autonomousml.engine.data.remote.AccountRepository
+import com.autonomousml.engine.data.remote.ApiException
+import com.autonomousml.engine.data.remote.ApiRepository
+import com.autonomousml.engine.data.remote.UserDto
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-
-data class DemoUser(val username: String, val email: String)
 
 data class AuthUiState(
     val mode: AuthMode = AuthMode.SignIn,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val message: String? = null,
-    val user: DemoUser? = null,
+    val user: UserDto? = null,
+    val accessToken: String? = null,
 )
 
 enum class AuthMode { SignIn, Register }
 
-class AuthViewModel : ViewModel() {
+class AuthViewModel(private val repository: AccountRepository = ApiRepository()) : ViewModel() {
     private val _state = MutableStateFlow(AuthUiState())
     val state: StateFlow<AuthUiState> = _state.asStateFlow()
 
@@ -35,7 +38,7 @@ class AuthViewModel : ViewModel() {
             _state.update { it.copy(errorMessage = validationError, message = null) }
             return
         }
-        authenticate(DemoUser(email.trim().substringBefore('@'), email.trim()))
+        authenticate { repository.login(email.trim(), password) }
     }
 
     fun register(username: String, email: String, password: String, confirmPassword: String) {
@@ -52,29 +55,34 @@ class AuthViewModel : ViewModel() {
             _state.update { it.copy(errorMessage = "Passwords do not match.", message = null) }
             return
         }
-        authenticate(DemoUser(username.trim(), email.trim()))
+        authenticate {
+            repository.register(username.trim(), email.trim(), password)
+            repository.login(email.trim(), password)
+        }
     }
 
-    fun clearMessage() = _state.update { it.copy(message = null) }
-
     fun showPasswordRecoveryUnavailable() {
-        _state.update { it.copy(message = "Password recovery is unavailable in this frontend demonstration.") }
+        _state.update { it.copy(message = "Password recovery is not available yet.") }
     }
 
     fun signOut() {
         _state.value = AuthUiState()
     }
 
-    private fun authenticate(user: DemoUser) {
+    private fun authenticate(loginCall: suspend () -> com.autonomousml.engine.data.remote.AuthResponse) {
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true, errorMessage = null, message = null) }
-            delay(300)
-            _state.update {
-                it.copy(
-                    isLoading = false,
-                    user = user,
-                    message = "Demo sign-in complete. No account was verified with a server.",
-                )
+            try {
+                val session = loginCall()
+                val user = repository.currentUser(session.accessToken)
+                _state.update {
+                    it.copy(isLoading = false, user = user, accessToken = session.accessToken, errorMessage = null)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val message = if (error is ApiException) error.message else "Could not connect to the authentication service."
+                _state.update { it.copy(isLoading = false, errorMessage = message ?: "Authentication failed.") }
             }
         }
     }
@@ -82,9 +90,8 @@ class AuthViewModel : ViewModel() {
     private fun validateCredentials(email: String, password: String): String? {
         if (email.isBlank() || password.isBlank()) return "Enter your email and password."
         val emailPattern = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
-        if (!emailPattern.matches(email.trim())) {
-            return "Enter a valid email address."
-        }
+        if (!emailPattern.matches(email.trim())) return "Enter a valid email address."
+        if (password.length < 8) return "Password must be at least 8 characters."
         return null
     }
 }

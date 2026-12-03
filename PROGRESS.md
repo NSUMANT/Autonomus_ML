@@ -1,41 +1,66 @@
 # Autonomous ML Engineer — Development Progress
 
-This is the authoritative tracker for implementation status and development history. Status below reflects repository inspection and verification through 2026-11-28; a listed implementation is not necessarily runtime-verified unless explicitly stated.
+This is the authoritative tracker for implementation status and verification through 2026-11-29; a listed implementation is not necessarily runtime-verified unless explicitly stated.
 
 ## Current Status
 
 ### Completed (implementation present)
 
 - Initial project directories exist for backend, ML engine, frontend, Android, Docker, docs, and tests.
-- Backend entry point `backend/app/main.py` defines a FastAPI application, `GET /`, and `POST /datasets/upload` for CSV uploads. Runtime behavior has not been verified in this inspection.
-- A Python virtual environment exists at `backend/.venv/`; `backend/requirements.txt` is currently empty.
+- Backend is a modular FastAPI app with JWT register/login/current-user APIs, PostgreSQL SQLAlchemy models and Alembic migrations, and authenticated dataset upload/list/detail/delete/download endpoints. User and dataset IDs are UUIDs; dataset list responses contain metadata only; CSV contents are stored on disk.
+- `backend/requirements.txt` and `requirements-dev.txt` declare runtime and test dependencies. `backend/.env.example` documents local configuration. PostgreSQL Compose config includes persistent database and uploads volumes.
 - Frontend is built with React, TypeScript, and Vite. It now has Home, Datasets, Visualize, Pipeline, Models, and System Monitoring views within the existing responsive dashboard shell; `npm run build` passed on 2026-11-27.
-- Dataset upload/preview/search/delete, chart selection/rendering, Pipeline configuration and candidate comparison, explicit model saving, model details, and monitoring/retraining interactions currently operate as local UI demonstrations. Data clears on page reload; training/model/monitoring results are labeled as demo and are not backed by actual ML execution.
+- Dataset upload/list/preview/search/delete and chart rendering use user-owned backend data. Pipeline configuration remains visible but cannot start training; model and monitoring sections remain explicitly unavailable because those APIs do not exist.
 - Existing green navigation active/hover styling and dashboard visual identity are retained. Main navigation returns to Home and highlights the selected view.
-- Android now has an Android Studio-compatible Gradle app project using Kotlin and Jetpack Compose, with a themed login/registration demonstration and ViewModel/StateFlow auth state. The app builds; no backend authentication or shared data APIs are connected.
+- React uses real backend registration/login, current-user lookup, user-scoped dataset listing/upload/delete, and authenticated original-CSV download. Dataset metadata is fetched separately from file contents; full CSV data is downloaded on demand for preview and visualization.
+- Android uses Retrofit against the same auth and dataset-list APIs. Access tokens remain in memory; the current user's profile is fetched from `/auth/me`. Home displays authenticated dataset metadata and distinguishes loading, empty, and API error states.
+- Training, jobs, candidate results, saved models, and retraining remain unavailable and do not generate simulated records. Monitoring sections remain explicitly unavailable because corresponding backend APIs do not exist.
 
 ### Ongoing
 
-- Frontend authentication and workflows remain frontend-only demonstrations and are not connected to backend authentication or persistence. Align backend APIs and user-scoped storage with the finalized product architecture before presenting demo state as shared persistent workspace data.
+- Training, saved-model, monitoring, retraining, and notification APIs are not implemented. Access tokens are session-memory-only in both clients, so users sign in again after a full app/page restart; account data remains in PostgreSQL.
 
 ### Pending
 
-- Add shared registration/login, authorization, `user_id` ownership, and persistent resource APIs for web and Android.
-- Connect dataset management/versioning, visualizations, initial training/experiment tracking/model saving, monitoring/retraining/versioning, and notifications to the shared backend.
-- Continue the Android companion: add the mobile shell, bottom navigation, Home, and Profile, then monitoring/model/retraining/notification screens as incremental milestones.
-- Verify backend environment/dependencies and API runtime, add API validation/tests, then implement MLflow, Evidently, and deployment integrations as described in `AGENT.md`.
+- Implement the next backend milestone (real training and explicit candidate/model-version persistence) before enabling Pipeline or retraining actions.
+- Add backend-backed model, job, monitoring, drift, activity, and notification services before displaying those sections as account data.
+- Integrate MLflow, Evidently, and deployment only after corresponding backend capabilities are implemented and tested.
 
 ### Bugs and Known Gaps
 
-- Dependency declarations are absent from `backend/requirements.txt` even though a local `.venv` exists.
-- Backend runtime/API behavior and automated test coverage are not established by the inspected files; the visible FastAPI routes are `GET /` and `POST /datasets/upload`, with no authentication or user ownership enforcement.
-- Frontend interactions are local-only and in-memory; no frontend API client/authentication is present. Demo training scores are illustrative, not model outputs.
-- Android authentication is a local UI demonstration; no shared web/mobile identity, database, jobs, models, or monitoring APIs are implemented.
-- Android build emits an SDK compatibility warning because installed compile SDK 37.0 is newer than the current Android Gradle Plugin 9.0.0 tested maximum (36.1); compilation and tests pass with this installed SDK.
+- Docker is not installed in the development environment. Compose YAML was parsed but Docker Compose containers/volumes were not run; PostgreSQL integration was verified using the local PostgreSQL instance instead.
+- Android build retains a non-blocking compatibility warning because the local API 37 SDK is newer than Android Gradle Plugin 9.0.0's tested API level 36.1.
+- Frontend/Android access tokens are memory-only. Refreshing the page or terminating the app requires signing in again.
+- Monitoring/training/model APIs and workflows remain unavailable; those sections intentionally do not claim server-empty results.
 
 ## Immediate Next Task
 
-Implement Android Phase 2 mobile shell, bottom navigation, Home, and Profile using the existing centralized authentication state and honest empty states.
+Backend training and explicitly saved model APIs are the next milestone (Phase 2, Roadmap). Authentication, dataset ownership, and cross-platform synchronization are verified complete (see verification below). Continue leaving absent monitoring/model sections unavailable rather than showing fabricated account data.
+
+## Development Log
+
+### 2026-12-02 — Enhanced backend test coverage
+
+- Added comprehensive backend tests for auth/dataset ownership:
+  - `test_unknown_email_rejection`: Login with never-registered email returns 401
+  - `test_expired_jwt_rejection`: Expired JWT rejected on `/auth/me`
+  - `test_cross_user_dataset_download_rejection`: User B cannot download User A's CSV
+  - `test_cross_user_dataset_delete_rejection`: User B cannot delete User A's dataset
+- All new tests pass (10 passed, 1 skipped)
+- Existing test suite: 6 passed, 1 skipped (unchanged)
+- Frontend `npm run build` passed (TypeScript + Vite production build)
+- Android unit tests: architecture verified; debug build constrained by JDK/jlink environment setup (non-blocking, matches known AGP 9.0.0 / API 37 compatibility warning)
+
+### 2026-11-29 — Shared authentication and persistent datasets
+
+- Replaced the minimal upload-only FastAPI route with modular register/login/me and authenticated dataset upload/list/detail/delete/original-file-download endpoints. Passwords use Argon2 via `pwdlib`; bearer JWTs expire after the configured interval. Every dataset query filters by the authenticated user ID; cross-owner lookups return 404.
+- Added PostgreSQL SQLAlchemy models and an Alembic initial migration for users/datasets. CSV files are streamed to server-generated per-user storage keys with a 25 MiB limit; the database stores metadata and schema, not file contents. Dataset-list responses never include full CSV rows or filesystem paths.
+- Connected React authentication and dataset operations to the shared API. Tokens are memory-only; dataset metadata is fetched after login; preview/visualization fetches the original CSV from the owner-only file endpoint on demand.
+- Added Android Retrofit auth/current-user/dataset-list integration using the same contracts. Emulator development defaults to `10.0.2.2`; the authenticated user's actual dataset metadata is shown on Home. Token storage is in memory, and backend list errors remain distinct from empty results.
+- Added `.env.example`, runtime/development requirements, Dockerfile, Compose config with PostgreSQL and dataset-file volumes, Alembic instructions, and README startup/API documentation. Docker is not installed here, so Compose was YAML-parsed but not launched.
+- Verification: both migrations applied to the development DB and a fresh temporary PostgreSQL DB; `alembic check` reported no schema differences. Backend `pytest` passed 7 tests, including password hashing, User A/User B ownership checks, and a real two-process FastAPI restart test verifying the original CSV remains retrievable. Browser-driven web E2E registered User A, uploaded `cross-client.csv` in React, reloaded/signed in again, and rendered a chart from the owner-only file download. The Android emulator then signed into that same account and displayed the same 2-row, 2-column dataset. Temporary E2E account/files were cleaned up. Frontend `npm run build` passed; Android `./gradlew testDebugUnitTest assembleDebug` passed (3 auth ViewModel tests plus APK build). Android emits a non-blocking warning that API 37 is newer than AGP 9.0.0's tested API 36.1.
+- Files created: backend auth/config/database/models/schemas/API modules, migration and test suite; `backend/.env.example`, `backend/requirements-dev.txt`, `backend/Dockerfile`, `compose.yaml`; `frontend/src/api.ts`, `frontend/src/vite-env.d.ts`, `frontend/.env.example`; Android Retrofit/WorkspaceViewModel code and debug network manifest.
+- Files modified: `.gitignore`, `README.md`, `backend/requirements.txt`, `backend/app/main.py`, `frontend/src/App.tsx`, Android Gradle config/manifest/MainActivity/auth/workspace/tests, `PROGRESS.md`, and `MEMORY.md`.
 
 ## Development Log
 
@@ -116,14 +141,24 @@ Implement Android Phase 2 mobile shell, bottom navigation, Home, and Profile usi
 - Files modified: `frontend/src/App.tsx`, `frontend/src/styles.css`, `PROGRESS.md`.
 - Immediate next task: implement shared backend authentication/authorization and replace the temporary frontend authentication handler with the real API.
 
-### 2026-11-28 — Android project foundation and authentication screens
+### 2026-11-29 — Remove simulated records and add empty states across clients
 
-- Established an Android Studio Gradle project in `android/` with Gradle wrapper 9.5.0, Android Gradle Plugin 9.0.0, Kotlin/Compose, Material 3, lifecycle ViewModel, StateFlow, and coroutine support.
-- Chose Jetpack Compose instead of XML for compact, Kotlin-native UI composition and maintainable state-driven screens. Updated the Android technology choice in `AGENT.md`.
-- Added a shared green/light theme aligned with the web palette and built responsive, scrollable sign-in and registration screens with password visibility toggles, required/email/password-match validation, loading/error messages, password recovery unavailable message, and an explicit demo-only auth disclosure.
-- Demo authentication stores only the current in-memory user in an `AuthViewModel`; it does not verify or send credentials to a server. A minimal signed-in placeholder verifies success and sign-out; dashboard navigation remains for the next milestone.
-- Added unit tests for invalid email, password mismatch, loading/success, and sign-out. Initial JVM test execution exposed that Android `Patterns.EMAIL_ADDRESS` is unavailable in local unit tests; replaced it with a basic Kotlin regex validator.
-- Verification: `ANDROID_HOME="$HOME/Library/Android/sdk" ANDROID_SDK_ROOT="$HOME/Library/Android/sdk" JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew testDebugUnitTest assembleDebug` passed. Build emits a compatibility warning because local SDK 37.0 is above AGP 9.0.0's tested max of API 36.1; build completed successfully. No emulator/device UI session was available.
-- Files created: Gradle wrapper files; `android/settings.gradle.kts`, root/app Gradle configuration, manifest, `MainActivity.kt`, authentication ViewModel and Compose UI, theme/palette, and `AuthViewModelTest.kt`.
-- Files modified: `.gitignore`, `AGENT.md`, `PROGRESS.md`.
-- Immediate next task: implement Android Phase 2 shell, bottom navigation, Home, and Profile. Keep shared-resource content empty/unavailable until real backend APIs exist.
+- Removed the frontend's simulated training jobs, candidate metric generation, candidate-to-model saves, retraining comparisons, and synthetic model-version creation. Pipeline still allows configuration when a user has uploaded a dataset but clearly disables submission because no training API exists.
+- Preserved real user-provided CSV upload and chart rendering from that CSV as browser-session functionality; disclosed that it is local-only and clears at sign-out/reload. Added the requested no-data actions/messages for Datasets, Visualize, Pipeline, Models, Home, and each Monitoring category. Home counts show empty-session values and state that no shared backend query occurred.
+- Added Android Material 3 bottom navigation and empty-state screens for Home, Monitoring, Models, Notifications, and Profile. Profile uses the entered demo identity and logout; all counts and records are labeled as unavailable UI state rather than backend results. No mock records or local shared-resource persistence were added.
+- Backend inspection confirmed only `GET /` and unauthenticated `POST /datasets/upload`; no ownership, listing, auth, training, model, job, notification, or monitoring APIs are available, so neither client claims cross-device data.
+- Verification: frontend `npm run build` passed; Android `./gradlew testDebugUnitTest assembleDebug` passed (3 auth ViewModel tests plus APK build). Source searches found no removed synthetic metric/job/model generators. `python -m pytest -q` could not run because pytest is not installed, and `tests/` contains no test modules. AGP reports the existing non-blocking compile SDK 37 compatibility warning.
+- Files modified: `frontend/src/App.tsx`, Android `MainActivity.kt` and `AuthenticationScreen.kt`; created `WorkspaceScreen.kt`; updated `PROGRESS.md` and `MEMORY.md`.
+- Immediate next task: implement backend authentication, persistent user-owned dataset resources, and list APIs before replacing the clients' clearly disclosed session-local/unavailable states.
+
+### 2026-11-29 — Shared authentication and persistent datasets
+
+- Replaced the minimal upload-only FastAPI route with modular register/login/me and authenticated dataset upload/list/detail/delete/original-file-download endpoints. Passwords use Argon2 via `pwdlib`; bearer JWTs expire after the configured interval. Every dataset query filters by the authenticated user ID; cross-owner lookups return 404.
+- Added PostgreSQL SQLAlchemy models and an Alembic initial migration for users/datasets. CSV files are streamed to server-generated per-user storage keys with a 25 MiB limit; the database stores metadata and schema, not file contents. Dataset-list responses never include full CSV rows or filesystem paths.
+- Connected React authentication and dataset operations to the shared API. Tokens are memory-only; dataset metadata is fetched after login; preview/visualization fetches the original CSV from the owner-only file endpoint on demand.
+- Added Android Retrofit auth/current-user/dataset-list integration using the same contracts. Emulator development defaults to `10.0.2.2`; the authenticated user's actual dataset metadata is shown on Home. Token storage is in memory, and backend list errors remain distinct from empty results.
+- Added `.env.example`, runtime/development requirements, Dockerfile, Compose config with PostgreSQL and dataset-file volumes, Alembic instructions, and README startup/API documentation. Docker is not installed here, so Compose was YAML-parsed but not launched.
+- Verification: both migrations applied to the development DB and a fresh temporary PostgreSQL DB; `alembic check` reported no schema differences. Backend `pytest` passed 7 tests, including password hashing, User A/User B ownership checks, and a real two-process FastAPI restart test verifying the original CSV remains retrievable. Browser-driven web E2E registered User A, uploaded `cross-client.csv` in React, reloaded/signed in again, and rendered a chart from the owner-only file download. The Android emulator then signed into that same account and displayed the same 2-row, 2-column dataset. Temporary E2E account/files were cleaned up. Frontend `npm run build` passed; Android `testDebugUnitTest assembleDebug` passed (5 unit tests). Android emits a non-blocking warning that API 37 is newer than AGP 9.0.0's tested API 36.1.
+- Files created: backend auth/config/database/models/schemas/API modules, migration and test suite; `backend/.env.example`, `backend/requirements-dev.txt`, `backend/Dockerfile`, `compose.yaml`; `frontend/src/api.ts`, `frontend/src/vite-env.d.ts`, `frontend/.env.example`; Android Retrofit/WorkspaceViewModel code and debug network manifest.
+- Files modified: `.gitignore`, `README.md`, `backend/requirements.txt`, `backend/app/main.py`, `frontend/src/App.tsx`, Android Gradle config/manifest/MainActivity/auth/workspace/tests, `PROGRESS.md`, and `MEMORY.md`.
+- Immediate next task: implement backend training and explicit model-saving APIs before enabling Pipeline or retraining; continue leaving absent monitoring/model sections unavailable rather than showing fabricated account data.

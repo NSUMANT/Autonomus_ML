@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -44,21 +45,16 @@ fun AuthenticationScreen(
     onSignIn: (String, String) -> Unit,
     onRegister: (String, String, String, String) -> Unit,
     onForgotPassword: () -> Unit,
-    onSignOut: () -> Unit,
     viewModel: AuthViewModel = viewModel(),
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = Palette.Background) {
-        if (state.user != null) {
-            DemoSignedInScreen(user = state.user, message = state.message, onSignOut = onSignOut)
-        } else {
-            AuthForm(
+        AuthForm(
                 state = state,
                 onModeChange = viewModel::switchMode,
                 onSignIn = onSignIn,
                 onRegister = onRegister,
                 onForgotPassword = onForgotPassword,
             )
-        }
     }
 }
 
@@ -84,9 +80,10 @@ private fun AuthForm(
             .imePadding()
             .padding(horizontal = 24.dp, vertical = 30.dp),
         verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
             shape = RoundedCornerShape(20.dp),
             color = Palette.Surface,
             shadowElevation = 3.dp,
@@ -168,7 +165,7 @@ private fun AuthForm(
                 }
 
                 Text(
-                    "DEMO ONLY · Credentials are not verified or sent to a server. Backend authentication is not connected.",
+                    "Accounts are shared with the web application. Use a secure API URL outside local development.",
                     style = MaterialTheme.typography.labelSmall,
                     color = Palette.Muted,
                 )
@@ -225,24 +222,4 @@ private fun ErrorMessage(message: String) {
 @Composable
 private fun InfoMessage(message: String) {
     Text(message, modifier = Modifier.fillMaxWidth().background(Palette.Green.copy(alpha = .1f), RoundedCornerShape(8.dp)).padding(10.dp), color = Palette.DeepGreen, style = MaterialTheme.typography.bodySmall)
-}
-
-@Composable
-private fun DemoSignedInScreen(user: DemoUser, message: String?, onSignOut: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        BrandMark()
-        Spacer(Modifier.height(20.dp))
-        Text("Welcome, ${user.username}", style = MaterialTheme.typography.headlineSmall, color = Palette.Ink)
-        Text(user.email, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
-        Spacer(Modifier.height(16.dp))
-        Text(message.orEmpty(), style = MaterialTheme.typography.bodySmall, color = Palette.DeepGreen)
-        Spacer(Modifier.height(24.dp))
-        Text("The mobile dashboard will be added in the next milestone.", style = MaterialTheme.typography.bodyMedium, color = Palette.Muted)
-        Spacer(Modifier.height(20.dp))
-        TextButton(onClick = onSignOut) { Text("Sign out", color = Palette.DeepGreen) }
-    }
 }

@@ -1,45 +1,24 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException
-from pathlib import Path
-import pandas as pd
-import uuid
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="Autonomous ML Engineer")
+from app.api.auth import router as auth_router
+from app.api.datasets import router as datasets_router
+from app.core.config import settings
 
-UPLOAD_DIR = Path(__file__).resolve().parent.parent / "data" / "uploads"
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+app = FastAPI(title="Autonomous ML Engineer API", version="0.2.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
+app.include_router(auth_router)
+app.include_router(datasets_router)
 
 
-@app.get("/")
-def home():
+@app.get("/", tags=["health"])
+def home() -> dict[str, str]:
     return {"message": "Autonomous ML Engineer API is running!"}
-
-
-@app.post("/datasets/upload")
-async def upload_dataset(file: UploadFile = File(...)):
-
-    if not file.filename.lower().endswith(".csv"):
-        raise HTTPException(
-            status_code=400,
-            detail="Only CSV files are supported"
-        )
-
-    dataset_id = str(uuid.uuid4())
-    file_path = UPLOAD_DIR / f"{dataset_id}.csv"
-
-    try:
-        contents = await file.read()
-        file_path.write_bytes(contents)
-
-        df = pd.read_csv(file_path)
-
-        return {
-            "dataset_id": dataset_id,
-            "filename": file.filename,
-            "rows": len(df),
-            "columns": list(df.columns),
-            "preview": df.head().fillna("").to_dict(orient="records")
-        }
-
-    except Exception as e:
-        file_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail=str(e))

@@ -17,6 +17,18 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
+    }
+
+    buildTypes {
+        debug {
+            val apiBaseUrl = providers.gradleProperty("API_BASE_URL").orElse("http://10.0.2.2:8000/").get()
+            buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+        }
+        release {
+            val apiBaseUrl = providers.gradleProperty("API_BASE_URL").orElse("https://api.example.invalid/").get()
+            buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+        }
     }
 
     compileOptions {
@@ -43,6 +55,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.2")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.2")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.2")
+    implementation("com.squareup.retrofit2:retrofit:2.11.0")
+    implementation("com.squareup.retrofit2:converter-gson:2.11.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 
