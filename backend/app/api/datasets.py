@@ -10,23 +10,13 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api.dataset_access import dataset_path, get_owned_dataset
 from app.api.dependencies import CurrentUser, DbSession
 from app.core.config import settings
 from app.models import Dataset
 from app.schemas import DatasetList, DatasetRead
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
-
-
-def _owner_dataset(db, user_id: uuid.UUID, dataset_id: uuid.UUID) -> Dataset:
-    dataset = db.scalar(select(Dataset).where(Dataset.id == dataset_id, Dataset.user_id == user_id))
-    if dataset is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset not found")
-    return dataset
-
-
-def _dataset_path(storage_key: str) -> Path:
-    return settings.upload_dir / storage_key
 
 
 def _safe_filename(filename: str | None) -> str:
@@ -46,7 +36,7 @@ async def upload_dataset(
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     dataset_id = uuid.uuid4()
     storage_key = f"{user.id}/{dataset_id}.csv"
-    target_path = _dataset_path(storage_key)
+    target_path = settings.upload_dir / storage_key
     target_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
     size = 0
@@ -115,13 +105,13 @@ def list_datasets(user: CurrentUser, db: DbSession) -> DatasetList:
 
 @router.get("/{dataset_id}", response_model=DatasetRead)
 def get_dataset(dataset_id: uuid.UUID, user: CurrentUser, db: DbSession) -> Dataset:
-    return _owner_dataset(db, user.id, dataset_id)
+    return get_owned_dataset(db, user.id, dataset_id)
 
 
 @router.get("/{dataset_id}/file", response_class=FileResponse, response_model=None)
 def download_dataset_file(dataset_id: uuid.UUID, user: CurrentUser, db: DbSession) -> FileResponse:
-    dataset = _owner_dataset(db, user.id, dataset_id)
-    path = _dataset_path(dataset.storage_key)
+    dataset = get_owned_dataset(db, user.id, dataset_id)
+    path = dataset_path(dataset)
     if not path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset file is unavailable")
     return FileResponse(
@@ -134,8 +124,8 @@ def download_dataset_file(dataset_id: uuid.UUID, user: CurrentUser, db: DbSessio
 
 @router.delete("/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_dataset(dataset_id: uuid.UUID, user: CurrentUser, db: DbSession) -> Response:
-    dataset = _owner_dataset(db, user.id, dataset_id)
-    file_path = _dataset_path(dataset.storage_key)
+    dataset = get_owned_dataset(db, user.id, dataset_id)
+    file_path = dataset_path(dataset)
     db.delete(dataset)
     db.commit()
     file_path.unlink(missing_ok=True)

@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ApiError, type ApiUser, type DatasetRecord, deleteDataset as deleteDatasetApi, downloadDatasetFile, getCurrentUser, getDatasets, loginUser, registerUser, uploadDataset as uploadDatasetApi } from './api'
+import { VisualizationPage } from './VisualizationPage'
 
 type IconName = 'grid' | 'database' | 'workflow' | 'beaker' | 'activity' | 'chart' | 'settings' | 'search' | 'bell' | 'plus' | 'arrow' | 'spark' | 'clock' | 'chevron' | 'menu' | 'close' | 'trash' | 'eye' | 'download' | 'check' | 'refresh'
 type Page = 'Home' | 'Datasets' | 'Visualize' | 'Pipeline' | 'Models' | 'System Monitoring'
 type Dataset = { id: string; name: string; originalFilename: string; fileSize: number; rowCount: number; columnCount: number; headers: string[]; columnTypes: string[]; rows: string[][] | null; createdAt: string }
-type ChartType = 'Bar chart' | 'Pie chart' | 'Histogram' | 'Scatter plot' | 'Line chart' | 'Box plot' | 'Heatmap'
 
 const navigation: { label: Page; icon: IconName }[] = [
   { label: 'Home', icon: 'grid' },
@@ -15,7 +15,6 @@ const navigation: { label: Page; icon: IconName }[] = [
   { label: 'System Monitoring', icon: 'activity' },
 ]
 
-const visualizationTypes: ChartType[] = ['Bar chart', 'Pie chart', 'Histogram', 'Scatter plot', 'Line chart', 'Box plot', 'Heatmap']
 const classificationAlgorithms = ['Logistic Regression', 'Decision Tree', 'Random Forest', 'XGBoost', 'Support Vector Machine']
 const regressionAlgorithms = ['Linear Regression', 'Decision Tree Regressor', 'Random Forest Regressor', 'XGBoost Regressor', 'Support Vector Regressor']
 
@@ -174,116 +173,6 @@ function PreviewDialog({ dataset, onClose }: { dataset: Dataset; onClose: () => 
 
 function DeleteDialog({ dataset, onCancel, onConfirm }: { dataset: Dataset; onCancel: () => void; onConfirm: () => void }) {
   return <div className="modal-backdrop"><section className="modal-card confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-title"><span className="confirm-icon"><Icon name="trash"/></span><h2 id="delete-title">Delete {dataset.name}?</h2><p>This permanently deletes your stored original CSV and its metadata from the backend.</p><div className="modal-actions"><button className="secondary-button" onClick={onCancel}>Cancel</button><button className="danger-button" onClick={onConfirm}>Delete dataset</button></div></section></div>
-}
-
-function VisualizationPage({ datasets, datasetState, datasetError, onRetry, onNavigate, onLoadDataset }: { datasets: Dataset[]; datasetState: 'loading' | 'ready' | 'error'; datasetError: string | null; onRetry: () => void; onNavigate: (page: Page) => void; onLoadDataset: (dataset: Dataset) => Promise<Dataset> }) {
-  const [datasetId, setDatasetId] = useState('')
-  const [chartType, setChartType] = useState<ChartType>('Bar chart')
-  const [xFeature, setXFeature] = useState('')
-  const [yFeature, setYFeature] = useState('')
-  const [generated, setGenerated] = useState(false)
-  const [loadedDataset, setLoadedDataset] = useState<Dataset | null>(null)
-  const [loadingData, setLoadingData] = useState(false)
-  const [error, setError] = useState('')
-  const dataset = loadedDataset?.id === datasetId ? loadedDataset : datasets.find((item) => item.id === datasetId)
-  const numeric = dataset?.headers.filter((header) => isNumericColumn(dataset, header)) ?? []
-  const xOptions = dataset?.headers ?? []
-  function chooseDataset(value: string) {
-    setDatasetId(value)
-    setLoadedDataset(null)
-    setError('')
-    setGenerated(false)
-    const next = datasets.find((item) => item.id === value)
-    setXFeature(next?.headers[0] ?? '')
-    setYFeature(next?.headers.find((header) => isNumericColumn(next, header)) ?? next?.headers[1] ?? '')
-  }
-  async function generate() {
-    if (!dataset) return
-    setLoadingData(true)
-    setError('')
-    try {
-      const loaded = dataset.rows ? dataset : await onLoadDataset(dataset)
-      setLoadedDataset(loaded)
-      setGenerated(true)
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not download the original CSV.')
-    } finally {
-      setLoadingData(false)
-    }
-  }
-  const numericRequired = ['Histogram', 'Box plot', 'Scatter plot', 'Line chart'].includes(chartType)
-  const validConfiguration = Boolean(dataset && (chartType === 'Heatmap' ? numeric.length > 1 : xFeature && (!numericRequired || numeric.includes(xFeature))) && (!['Scatter plot', 'Line chart'].includes(chartType) || numeric.includes(yFeature)))
-  return <>
-    <Heading eyebrow="DATA EXPLORATION" title="Visualize" description="Download your original dataset securely to build a visualization." action={<span className="demo-badge">ACCOUNT DATA</span>} />
-    <div className="visualization-layout"><section className="workspace-panel chart-controls"><div className="panel-title"><div><h2>Build a visualization</h2><p>Select a dataset and configure a chart.</p></div></div>
-      {datasetState === 'loading' && <div className="upload-loading" role="status">Loading your datasets…</div>}
-      {datasetState === 'error' && <div className="inline-alert" role="alert">{datasetError ?? 'Could not load datasets.'} <button className="text-action" onClick={onRetry}>Retry</button></div>}
-      {datasetState === 'ready' && datasets.length > 0 ? <>
-        <label className="form-field">Dataset<select value={datasetId} onChange={(event) => chooseDataset(event.target.value)}><option value="">Select a dataset</option>{datasets.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        {dataset && <>
-          <label className="form-field">Chart type<select value={chartType} onChange={(event) => { const nextType = event.target.value as ChartType; setChartType(nextType); if (['Histogram', 'Box plot', 'Scatter plot', 'Line chart'].includes(nextType) && !numeric.includes(xFeature)) setXFeature(numeric[0] ?? ''); setGenerated(false) }}>{visualizationTypes.map((type) => <option key={type}>{type}</option>)}</select></label>
-          {chartType !== 'Heatmap' && <label className="form-field">{chartType === 'Pie chart' ? 'Category' : chartType === 'Histogram' || chartType === 'Box plot' ? 'Feature' : 'X-axis'}<select value={numericRequired && !numeric.includes(xFeature) ? numeric[0] ?? '' : xFeature} onChange={(event) => { setXFeature(event.target.value); setGenerated(false) }}>{(numericRequired ? numeric : xOptions).map((feature) => <option key={feature}>{feature}</option>)}</select></label>}
-          {chartType === 'Bar chart' && <label className="form-field">Value (optional)<select value={yFeature} onChange={(event) => { setYFeature(event.target.value); setGenerated(false) }}><option value="">Count by category</option>{numeric.map((feature) => <option key={feature}>{feature}</option>)}</select></label>}
-          {['Scatter plot', 'Line chart'].includes(chartType) && <label className="form-field">Y-axis<select value={yFeature} onChange={(event) => { setYFeature(event.target.value); setGenerated(false) }}>{numeric.map((feature) => <option key={feature}>{feature}</option>)}</select></label>}
-          {chartType === 'Pie chart' && <label className="form-field">Value (optional)<select value={yFeature} onChange={(event) => { setYFeature(event.target.value); setGenerated(false) }}><option value="">Count by category</option>{numeric.map((feature) => <option key={feature}>{feature}</option>)}</select></label>}
-          {chartType === 'Heatmap' && <p className="config-note">A correlation heatmap uses all {numeric.length} numerical columns.</p>}
-          {error && <div className="inline-alert" role="alert">{error}</div>}
-          <button className="primary-button full-button" disabled={!validConfiguration || loadingData} onClick={() => void generate()}>{loadingData ? 'Downloading original CSV…' : <><Icon name="chart" size={16}/> Generate visualization</>}</button>
-        </>}
-      </> : datasetState === 'ready' ? <EmptyState icon="database" title="No datasets available" text="Upload a dataset before creating a visualization." action={<button className="secondary-button" onClick={() => onNavigate('Datasets')}>Go to Datasets <Icon name="arrow" size={14}/></button>}/> : null}
-    </section><section className="workspace-panel chart-workspace"><div className="panel-title"><div><h2>Visualization</h2><p>{generated && dataset ? `${dataset.name} · ${chartType}` : 'Your configured chart will appear here.'}</p></div>{generated && <span className="status-pill">Generated from original CSV</span>}</div>{generated && dataset?.rows ? <ChartPreview dataset={dataset as Dataset & { rows: string[][] }} type={chartType} x={xFeature} y={yFeature}/> : <div className="chart-empty"><span className="chart-empty-icon"><Icon name="chart" size={24}/></span><strong>Ready when you are</strong><p>Choose a dataset and chart configuration, then generate your visualization.</p></div>}</section></div>
-  </>
-}
-
-function ChartPreview({ dataset, type, x, y }: { dataset: Dataset & { rows: string[][] }; type: ChartType; x: string; y: string }) {
-  const xIndex = dataset.headers.indexOf(x)
-  const yIndex = dataset.headers.indexOf(y)
-  const grouped = useMemo(() => {
-    if (type === 'Heatmap' || type === 'Histogram' || type === 'Box plot') return []
-    if (type === 'Pie chart' || type === 'Bar chart') {
-      const tally = new Map<string, number>()
-      dataset.rows.forEach((row) => { const key = row[xIndex] || '(blank)'; const amount = y && isNumericColumn(dataset, y) ? Number(row[yIndex]) || 0 : 1; tally.set(key, (tally.get(key) ?? 0) + amount) })
-      return Array.from(tally, ([label, value]) => ({ label, value })).slice(0, 12)
-    }
-    return dataset.rows.slice(0, 32).map((row, index) => ({ label: row[xIndex] || String(index + 1), value: Number(row[yIndex]) || 0 }))
-  }, [dataset, type, x, y, xIndex, yIndex])
-  const numerical = dataset.headers.filter((header) => isNumericColumn(dataset, header))
-  const color = '#70a681'
-  if (type === 'Heatmap') {
-    const cells = numerical.flatMap((a, row) => numerical.map((b, column) => {
-      const ai = dataset.headers.indexOf(a); const bi = dataset.headers.indexOf(b)
-      const pairs = dataset.rows.map((entry) => [Number(entry[ai]), Number(entry[bi])]).filter(([left, right]) => Number.isFinite(left) && Number.isFinite(right))
-      const meanLeft = pairs.reduce((sum, pair) => sum + pair[0], 0) / (pairs.length || 1)
-      const meanRight = pairs.reduce((sum, pair) => sum + pair[1], 0) / (pairs.length || 1)
-      const numerator = pairs.reduce((sum, pair) => sum + (pair[0] - meanLeft) * (pair[1] - meanRight), 0)
-      const denomLeft = Math.sqrt(pairs.reduce((sum, pair) => sum + (pair[0] - meanLeft) ** 2, 0)); const denomRight = Math.sqrt(pairs.reduce((sum, pair) => sum + (pair[1] - meanRight) ** 2, 0))
-      const correlation = row === column ? 1 : denomLeft && denomRight ? numerator / (denomLeft * denomRight) : 0
-      return { a, b, row, column, correlation }
-    }))
-    return <div className="heatmap-wrap"><div className="heatmap-grid" style={{ gridTemplateColumns: `repeat(${numerical.length}, minmax(40px, 1fr))` }}>{cells.map((cell) => <div key={`${cell.row}-${cell.column}`} className="heatmap-cell" title={`${cell.a} / ${cell.b}: ${cell.correlation.toFixed(2)}`} style={{ backgroundColor: `rgba(76, 139, 91, ${Math.min(.9, .12 + Math.abs(cell.correlation) * .75)})` }}>{cell.correlation.toFixed(2)}</div>)}</div><div className="heatmap-labels">{numerical.map((feature) => <span key={feature}>{feature}</span>)}</div></div>
-  }
-  if (type === 'Box plot') {
-    const values = dataset.rows.map((row) => Number(row[xIndex])).filter(Number.isFinite).sort((a, b) => a - b)
-    const q = (fraction: number) => values[Math.floor((values.length - 1) * fraction)] ?? 0
-    const min = values[0] ?? 0; const max = values[values.length - 1] ?? 0; const range = max - min || 1
-    return <div className="boxplot-chart"><div className="boxplot-label">{x}</div><div className="boxplot-track"><span className="boxplot-whisker" style={{ left: '4%', width: '92%' }}/><span className="boxplot-box" style={{ left: `${8 + ((q(.25) - min) / range) * 84}%`, width: `${Math.max(5, ((q(.75) - q(.25)) / range) * 84)}%` }}/><i className="boxplot-median" style={{ left: `${8 + ((q(.5) - min) / range) * 84}%` }}/></div><div className="boxplot-range"><span>{min}</span><span>Median {q(.5)}</span><span>{max}</span></div></div>
-  }
-  if (type === 'Pie chart') {
-    const total = grouped.reduce((sum, item) => sum + item.value, 0) || 1
-    let offset = 0
-    const circumference = 188
-    return <div className="pie-chart-wrap"><svg viewBox="0 0 100 100" role="img" aria-label={`Pie chart of ${x}`}>{grouped.map((item, index) => { const dash = item.value / total * circumference; const currentOffset = offset; offset += dash; return <circle key={item.label} cx="50" cy="50" r="30" fill="none" stroke={`hsl(${138 + index * 28} 34% ${45 + (index % 3) * 8}%)`} strokeWidth="20" strokeDasharray={`${dash} ${circumference}`} strokeDashoffset={-currentOffset} transform="rotate(-90 50 50)"/> })}</svg><div className="chart-legend">{grouped.map((item, index) => <span key={item.label}><i style={{ background: `hsl(${138 + index * 28} 34% ${45 + (index % 3) * 8}%)` }}/>{item.label} <b>{item.value}</b></span>)}</div></div>
-  }
-  const max = Math.max(1, ...grouped.map((item) => item.value))
-  if (type === 'Scatter plot') return <svg className="plot-svg" viewBox="0 0 600 260" role="img" aria-label={`Scatter plot of ${x} and ${y}`}><path d="M45 10v210h535" className="plot-axis"/>{grouped.map((point, index) => <circle key={index} cx={50 + (Number(dataset.rows[index]?.[xIndex]) - Math.min(...dataset.rows.map((row) => Number(row[xIndex]) || 0))) / (Math.max(1, ...dataset.rows.map((row) => Number(row[xIndex]) || 0)) - Math.min(...dataset.rows.map((row) => Number(row[xIndex]) || 0)) || 1) * 520} cy={210 - point.value / max * 190} r="4" fill={color} opacity=".8"/>)}</svg>
-  if (type === 'Line chart') return <svg className="plot-svg" viewBox="0 0 600 260" role="img" aria-label={`Line chart of ${y}`}><path d="M45 10v210h535" className="plot-axis"/><polyline fill="none" stroke={color} strokeWidth="3" points={grouped.map((point, index) => `${50 + index * (520 / Math.max(1, grouped.length - 1))},${210 - point.value / max * 190}`).join(' ')}/></svg>
-  const buckets = type === 'Histogram' ? (() => {
-    const values = dataset.rows.map((row) => Number(row[xIndex])).filter(Number.isFinite)
-    const lo = Math.min(...values); const hi = Math.max(...values); const step = (hi - lo || 1) / 8
-    return Array.from({ length: 8 }, (_, index) => ({ label: `${(lo + index * step).toFixed(1)}`, value: values.filter((value) => value >= lo + index * step && (index === 7 ? value <= hi : value < lo + (index + 1) * step)).length }))
-  })() : grouped
-  const plotMax = Math.max(1, ...buckets.map((item) => item.value))
-  return <div className="bar-chart" role="img" aria-label={`${type} for ${x}`}><div className="bar-columns">{buckets.map((item, index) => <div className="bar-column" key={`${item.label}-${index}`}><span className="bar-value">{item.value.toFixed(type === 'Histogram' ? 0 : 1)}</span><i style={{ height: `${Math.max(2, item.value / plotMax * 100)}%`, background: color }}/><small>{item.label}</small></div>)}</div></div>
 }
 
 function PipelinePage({ datasets, datasetState, datasetError, onRetry, onNavigate }: { datasets: Dataset[]; datasetState: 'loading' | 'ready' | 'error'; datasetError: string | null; onRetry: () => void; onNavigate: (page: Page) => void }) {
@@ -518,7 +407,7 @@ function App() {
       <div className="content">
         {page === 'Home' && <HomePage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} onRetry={() => setReloadDatasets((current) => current + 1)} onNavigate={navigate} username={user.username}/>}
         {page === 'Datasets' && <DatasetPage datasets={datasets} state={datasetsState} error={datasetsError} onRetry={() => setReloadDatasets((current) => current + 1)} onUpload={uploadDataset} onDelete={setDeleteDataset} onPreview={previewDatasetFile}/>}
-        {page === 'Visualize' && <VisualizationPage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} onRetry={() => setReloadDatasets((current) => current + 1)} onNavigate={navigate} onLoadDataset={loadDatasetRows}/>}
+        {page === 'Visualize' && <VisualizationPage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} token={token} onRetry={() => setReloadDatasets((current) => current + 1)} onGoToDatasets={() => navigate('Datasets')} onSessionExpired={expireSessionOnUnauthorized}/>}
         {page === 'Pipeline' && <PipelinePage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} onRetry={() => setReloadDatasets((current) => current + 1)} onNavigate={navigate}/>}
         {page === 'Models' && <ModelsPage/>}
         {page === 'System Monitoring' && <MonitoringPage/>}

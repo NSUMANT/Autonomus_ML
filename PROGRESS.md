@@ -1,6 +1,6 @@
 # Autonomous ML Engineer — Development Progress
 
-This is the authoritative tracker for implementation status and verification through 2026-11-29; a listed implementation is not necessarily runtime-verified unless explicitly stated.
+This is the authoritative tracker for implementation status and verification through 2026-12-03; a listed implementation is not necessarily runtime-verified unless explicitly stated.
 
 ## Current Status
 
@@ -8,11 +8,13 @@ This is the authoritative tracker for implementation status and verification thr
 
 - Initial project directories exist for backend, ML engine, frontend, Android, Docker, docs, and tests.
 - Backend is a modular FastAPI app with JWT register/login/current-user APIs, PostgreSQL SQLAlchemy models and Alembic migrations, and authenticated dataset upload/list/detail/delete/download endpoints. User and dataset IDs are UUIDs; dataset list responses contain metadata only; CSV contents are stored on disk.
+- Backend has authenticated, read-only visualization endpoints that verify dataset ownership, load the stored original CSV into Pandas/NumPy, validate chart configuration against profiled column types, and return structured JSON for Bar, Pie, Histogram, Scatter, Line, Box, and correlation Heatmap charts. No visualization records are persisted and the stored CSV is never modified.
 - `backend/requirements.txt` and `requirements-dev.txt` declare runtime and test dependencies. `backend/.env.example` documents local configuration. PostgreSQL Compose config includes persistent database and uploads volumes.
-- Frontend is built with React, TypeScript, and Vite. It now has Home, Datasets, Visualize, Pipeline, Models, and System Monitoring views within the existing responsive dashboard shell; `npm run build` passed on 2026-11-27.
-- Dataset upload/list/preview/search/delete and chart rendering use user-owned backend data. Pipeline configuration remains visible but cannot start training; model and monitoring sections remain explicitly unavailable because those APIs do not exist.
+- Frontend is built with React, TypeScript, and Vite. It now has Home, Datasets, Visualize, Pipeline, Models, and System Monitoring views within the existing responsive dashboard shell; `npm run build` passed on 2026-12-03.
+- Dataset upload/list/preview/search/delete and visualization use user-owned backend data. Pipeline configuration remains visible but cannot start training; model and monitoring sections remain explicitly unavailable because those APIs do not exist.
 - Existing green navigation active/hover styling and dashboard visual identity are retained. Main navigation returns to Home and highlights the selected view.
-- React uses real backend registration/login, current-user lookup, user-scoped dataset listing/upload/delete, and authenticated original-CSV download. Dataset metadata is fetched separately from file contents; full CSV data is downloaded on demand for preview and visualization.
+- React uses real backend registration/login, current-user lookup, user-scoped dataset listing/upload/delete, and authenticated original-CSV download for dataset preview. Dataset metadata is fetched separately from file contents. Visualization no longer downloads the CSV: it loads backend column profiles and chart data from the authenticated visualization APIs.
+- Visualize provides dataset selection, dataset/column summaries with numerical/categorical/boolean/date-time detection, chart type selection, chart-specific dynamic configuration, Generate and Reset actions, loading/empty/error states, automatic refresh after the first generation, and interactive Recharts charts (or a custom SVG box plot and correlation grid) styled with the existing green identity.
 - Android uses Retrofit against the same auth and dataset-list APIs. Access tokens remain in memory; the current user's profile is fetched from `/auth/me`. Home displays authenticated dataset metadata and distinguishes loading, empty, and API error states.
 - Training, jobs, candidate results, saved models, and retraining remain unavailable and do not generate simulated records. Monitoring sections remain explicitly unavailable because corresponding backend APIs do not exist.
 
@@ -28,9 +30,12 @@ This is the authoritative tracker for implementation status and verification thr
 
 ### Bugs and Known Gaps
 
-- Docker is not installed in the development environment. Compose YAML was parsed but Docker Compose containers/volumes were not run; PostgreSQL integration was verified using the local PostgreSQL instance instead.
+- Docker Compose is available and the API image is built and running. The containerized web and Android clients were not re-verified during the backend packaging fix; the Dockerized API was verified directly with its HTTP endpoints.
 - Android build retains a non-blocking compatibility warning because the local API 37 SDK is newer than Android Gradle Plugin 9.0.0's tested API level 36.1.
 - Frontend/Android access tokens are memory-only. Refreshing the page or terminating the app requires signing in again.
+- Visualization is computed on demand from the stored CSV; there is no saved visualization history or thumbnail persistence, which is intentional for this milestone.
+- The frontend production bundle exceeds Vite's 500 kB warning threshold after adding Recharts (about 805 kB minified / 233 kB gzip). The build succeeds; route-level code splitting is a future optimization.
+- Column profiling reads the full stored CSV so row counts, unique counts, and missing counts are exact for the dataset. This is bounded by the 25 MiB upload limit but can be slow for very large files.
 - Monitoring/training/model APIs and workflows remain unavailable; those sections intentionally do not claim server-empty results.
 
 ## Immediate Next Task
@@ -38,6 +43,26 @@ This is the authoritative tracker for implementation status and verification thr
 Backend training and explicitly saved model APIs are the next milestone (Phase 2, Roadmap). Authentication, dataset ownership, and cross-platform synchronization are verified complete (see verification below). Continue leaving absent monitoring/model sections unavailable rather than showing fabricated account data.
 
 ## Development Log
+
+### 2026-12-03 — Docker `ml_engine` packaging fix
+
+- Root cause: `backend/Dockerfile` copied `app`, `alembic`, and `alembic.ini` but omitted `ml_engine`, so `app/api/visualizations.py` raised `ModuleNotFoundError: No module named 'ml_engine'` when the container started. The source tree also lacked `__init__.py` package markers under `ml_engine`; local imports worked only because the backend working directory exposed the source as a namespace package.
+- Fix: added `backend/ml_engine/__init__.py` and `__init__.py` markers for `data`, `preprocessing`, `training`, and `evaluation`; updated the Dockerfile to `COPY ml_engine ./ml_engine` and set `PYTHONPATH=/app`; added `backend/.dockerignore` so the build context excludes `.venv`, Python caches, local tests/data, and secrets.
+- Verification: rebuilt `autonomusml-api:latest` and restarted the Compose API with `docker compose up -d api`; the container reached `Application startup complete` with no import error. `GET /` returned 200 and `/openapi.json` exposed both `GET /visualizations/columns/{dataset_id}` and `POST /visualizations/generate`. Inside the container, `import ml_engine` and `from ml_engine.data.visualization import build_visualization` succeeded. End-to-end against the Dockerized API: registered a temporary user, uploaded a CSV, loaded column profiles (200), generated a bar chart with correct sums (200), and deleted the temporary dataset (204). Local backend tests remain 28 passed, 1 skipped.
+- Files created: `backend/ml_engine/__init__.py`, `backend/ml_engine/data/__init__.py`, `backend/ml_engine/preprocessing/__init__.py`, `backend/ml_engine/training/__init__.py`, `backend/ml_engine/evaluation/__init__.py`, `backend/.dockerignore`.
+- Files modified: `backend/Dockerfile`, `PROGRESS.md`, `MEMORY.md`.
+
+### 2026-12-03 — Backend-connected Visualization module
+
+- Added authenticated visualization APIs: `GET /visualizations/columns/{dataset_id}` returns dataset/column profiles (numerical, categorical, boolean, date/time, unique and missing counts, sample values); `POST /visualizations/generate` validates a chart request against the dataset's actual columns and returns structured chart data plus summary/warnings. Both endpoints resolve the dataset through the same user-ownership check and stored CSV path used by dataset download.
+- Implemented Pandas/NumPy calculations for all seven charts: category/count aggregation with sorting for Bar and Pie; configurable histogram bins; scatter points with optional grouping, opacity, and point size; numerical or date/time line charts with aggregation and sorting; box plots with median, quartiles, 1.5 × IQR whiskers, and capped outliers; and pairwise Pearson/Spearman correlation heatmaps with constant/missing-column handling. Large outputs are deterministically sampled with explicit warnings, and statistical exclusions never silently change interpretation.
+- Replaced the frontend's local CSV-download chart preview with a backend-connected visualization workspace. Dataset selection loads real column profiles; the configuration panel renders only chart-relevant controls; Generate calls the backend; Reset restores defaults; configuration changes update the chart automatically after the first generation. Added loading, empty, invalid-config, API-error, and warning states.
+- Added Recharts (`^3.11.3`) for responsive Bar/Pie/Scatter/Line charts with tooltips, legends, labels, and value formatting; retained custom SVG/CSS rendering for box plots and correlation heatmaps. Styling extends the existing green dashboard system and responsive breakpoints.
+- Verification: backend `pytest -q` passed 28 tests with 1 skipped, including 18 new visualization tests covering all seven chart types, column profiling, cross-user/unauthorized access for both endpoints, invalid IDs, invalid configurations, empty datasets, missing values, non-finite values, all-missing heatmap columns, scatter group limits, line aggregation accounting, category limits, file immutability, and Pearson/Spearman correlation math. A direct engine check across all seven chart types serialized successfully with `json.dumps(..., allow_nan=False)`. Frontend `npm run build` passed (TypeScript project build and Vite production build). No interactive browser session was available for manual visual QA.
+- Follow-up hardening: fixed permanently stuck chart-loading states when a request was invalidated, made Reset and dataset/account changes cancel in-flight chart requests, capped scatter groups at 12 series with an explicit combined `Other` group, corrected line-chart summaries that previously counted aggregated points as missing rows, made non-finite-value accounting consistent, and separated all-missing heatmap columns from constant columns in warnings.
+- Files created: `backend/app/api/dataset_access.py`, `backend/app/api/visualizations.py`, `backend/ml_engine/data/visualization.py`, `backend/tests/test_visualizations.py`, `frontend/src/VisualizationPage.tsx`, `frontend/src/ChartRenderer.tsx`, `frontend/src/visualization.ts`.
+- Files modified: `backend/app/api/datasets.py`, `backend/app/main.py`, `backend/app/schemas.py`, `frontend/src/api.ts`, `frontend/src/App.tsx`, `frontend/src/styles.css`, `frontend/package.json`, `frontend/package-lock.json`, `PROGRESS.md`, `MEMORY.md`.
+- Immediate next task remains backend training and explicitly saved model APIs; visualization can now run independently of training.
 
 ### 2026-12-02 — Enhanced backend test coverage
 

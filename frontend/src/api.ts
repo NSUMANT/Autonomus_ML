@@ -13,6 +13,90 @@ export type DatasetRecord = {
 }
 export type DatasetListResponse = { items: DatasetRecord[]; count: number }
 
+export type VisualizationChartType = 'bar' | 'pie' | 'histogram' | 'scatter' | 'line' | 'box' | 'heatmap'
+export type VisualizationSemanticType = 'numerical' | 'categorical' | 'boolean' | 'datetime' | 'other'
+export type VisualizationColumn = {
+  name: string
+  dtype: string
+  semantic_type: VisualizationSemanticType
+  unique_count: number
+  missing_count: number
+  sample_values: string[]
+  categorical_allowed: boolean
+}
+export type VisualizationColumnsResponse = {
+  dataset_id: string
+  dataset_name: string
+  row_count: number
+  column_count: number
+  columns: VisualizationColumn[]
+  warnings: string[]
+}
+export type VisualizationRequest = {
+  dataset_id: string
+  chart_type: VisualizationChartType
+  x_column?: string | null
+  y_column?: string | null
+  group_column?: string | null
+  columns?: string[]
+  aggregation?: 'count' | 'sum' | 'mean' | 'min' | 'max'
+  sort?: 'none' | 'category_asc' | 'category_desc' | 'value_asc' | 'value_desc' | 'x_asc' | 'x_desc'
+  bins?: number
+  opacity?: number
+  point_size?: number
+  correlation?: 'pearson' | 'spearman'
+}
+export type VisualizationBin = { start: number; end: number; count: number; label: string }
+export type VisualizationPoint = { x: number | string; y: number; group?: string }
+export type VisualizationBoxGroup = {
+  label: string
+  count: number
+  q1: number
+  median: number
+  q3: number
+  lower_whisker: number
+  upper_whisker: number
+  outliers: number[]
+  outlier_count: number
+}
+export type VisualizationData = {
+  labels?: string[]
+  values?: number[]
+  percentages?: number[]
+  bins?: VisualizationBin[]
+  points?: VisualizationPoint[]
+  groups?: (VisualizationBoxGroup | string)[]
+  columns?: string[]
+  matrix?: (number | null)[][]
+  counts?: number[][]
+  method?: string
+  x_label?: string
+  y_label?: string
+  group_label?: string | null
+  feature?: string
+  aggregation?: string
+  sort?: string
+  x_type?: string
+  omitted_categories?: number
+  bin_count?: number
+  opacity?: number
+  point_size?: number
+  min?: number | null
+  max?: number | null
+}
+export type VisualizationResult = {
+  chart_type: VisualizationChartType
+  title: string
+  data: VisualizationData
+  summary: {
+    rows_total: number
+    rows_used: number
+    missing_values_skipped: number
+    truncated: boolean
+    warnings: string[]
+  }
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message)
@@ -77,6 +161,27 @@ export function uploadDataset(token: string, file: File) {
 
 export function deleteDataset(token: string, datasetId: string) {
   return request<void>(`/datasets/${encodeURIComponent(datasetId)}`, { method: 'DELETE' }, token)
+}
+
+export function getVisualizationColumns(token: string, datasetId: string, signal?: AbortSignal) {
+  return request<VisualizationColumnsResponse>(
+    `/visualizations/columns/${encodeURIComponent(datasetId)}`,
+    { signal },
+    token,
+  )
+}
+
+export function generateVisualization(token: string, payload: VisualizationRequest, signal?: AbortSignal) {
+  return request<VisualizationResult>(
+    '/visualizations/generate',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    },
+    token,
+  )
 }
 
 export async function downloadDatasetFile(token: string, datasetId: string): Promise<string> {
