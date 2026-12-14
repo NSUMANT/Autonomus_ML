@@ -8,12 +8,12 @@ import pandas as pd
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.api.dataset_access import dataset_path, get_owned_dataset
 from app.api.dependencies import CurrentUser, DbSession
 from app.core.config import settings
-from app.models import Dataset
+from app.models import Dataset, PreprocessingJob
 from app.schemas import DatasetList, DatasetRead
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
@@ -125,8 +125,26 @@ def download_dataset_file(dataset_id: uuid.UUID, user: CurrentUser, db: DbSessio
 @router.delete("/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_dataset(dataset_id: uuid.UUID, user: CurrentUser, db: DbSession) -> Response:
     dataset = get_owned_dataset(db, user.id, dataset_id)
+    if db.scalar(select(PreprocessingJob.id).where(PreprocessingJob.dataset_id == dataset.id).limit(1)) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Dataset cannot be deleted while preprocessing jobs reference it",
+        )
     file_path = dataset_path(dataset)
-    db.delete(dataset)
-    db.commit()
+    try:
+        db.delete(dataset)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Dataset cannot be deleted while related records reference it",
+        ) from None
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not delete the dataset",
+        ) from error
     file_path.unlink(missing_ok=True)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

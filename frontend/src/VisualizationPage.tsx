@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ApiError,
   generateVisualization,
+  getPreprocessedVersions,
   getVisualizationColumns,
+  type PreprocessedDatasetRecord,
   type VisualizationChartType,
   type VisualizationColumnsResponse,
   type VisualizationResult,
@@ -49,6 +51,18 @@ const semanticLabels: Record<string, string> = {
   other: 'Other',
 }
 
+const STORAGE_DATASET_KEY = 'autonomousml.visualize.dataset'
+const storageVersionKey = (datasetId: string) => `autonomousml.visualize.version.${datasetId}`
+
+function readStoredDataset() {
+  try { return window.sessionStorage.getItem(STORAGE_DATASET_KEY) ?? '' } catch { return '' }
+}
+
+function readStoredVersion(datasetId: string) {
+  if (!datasetId) return ''
+  try { return window.sessionStorage.getItem(storageVersionKey(datasetId)) ?? '' } catch { return '' }
+}
+
 function SelectField({
   label,
   value,
@@ -93,7 +107,12 @@ export function VisualizationPage({
   onGoToDatasets,
   onSessionExpired,
 }: VisualizationPageProps) {
-  const [datasetId, setDatasetId] = useState('')
+  const [datasetId, setDatasetId] = useState(() => readStoredDataset())
+  const [versionId, setVersionId] = useState(() => readStoredVersion(readStoredDataset()))
+  const [versions, setVersions] = useState<PreprocessedDatasetRecord[]>([])
+  const [versionsLoading, setVersionsLoading] = useState(false)
+  const [versionsError, setVersionsError] = useState('')
+  const [versionNotice, setVersionNotice] = useState('')
   const [chartType, setChartType] = useState<VisualizationChartType>('bar')
   const [config, setConfig] = useState<ChartConfig>(() => defaultConfig('bar', null))
   const [columnsInfo, setColumnsInfo] = useState<VisualizationColumnsResponse | null>(null)
@@ -106,6 +125,7 @@ export function VisualizationPage({
   const requestIdRef = useRef(0)
   const lastRunKeyRef = useRef('')
   const chartTypeRef = useRef(chartType)
+  const versionIdRef = useRef(versionId)
   const onSessionExpiredRef = useRef(onSessionExpired)
 
   useEffect(() => {
@@ -113,23 +133,84 @@ export function VisualizationPage({
   }, [chartType])
 
   useEffect(() => {
+    versionIdRef.current = versionId
+  }, [versionId])
+
+  useEffect(() => {
     onSessionExpiredRef.current = onSessionExpired
   }, [onSessionExpired])
 
   const dataset = datasets.find((item) => item.id === datasetId)
+  const selectedVersion = versions.find((item) => item.id === versionId) ?? null
   const numeric = numericColumns(columnsInfo?.columns ?? [])
   const categories = categoricalColumns(columnsInfo?.columns ?? [])
   const numericOrDate = numericOrDateColumns(columnsInfo?.columns ?? [])
   const validation = validateConfig(chartType, config, columnsInfo)
-  const requestKey = `${datasetId}|${chartType}|${JSON.stringify(config)}`
+  const requestKey = `${datasetId}|${versionId}|${chartType}|${JSON.stringify(config)}`
   const chartLabel = chartTypeOptions.find((option) => option.value === chartType)?.label ?? 'Chart'
   const typeCounts = (columnsInfo?.columns ?? []).reduce<Record<string, number>>((counts, column) => {
     counts[column.semantic_type] = (counts[column.semantic_type] ?? 0) + 1
     return counts
   }, {})
+  const displayRows = columnsInfo?.row_count ?? selectedVersion?.row_count ?? dataset?.rowCount ?? 0
+  const displayColumns = columnsInfo?.column_count ?? selectedVersion?.column_count ?? dataset?.columnCount ?? 0
+  const displayFileSize = selectedVersion?.file_size ?? dataset?.fileSize
+  const versionLabel = selectedVersion
+    ? `v${selectedVersion.version_number ?? '—'}${selectedVersion.is_active ? ' · active' : ''}`
+    : versionId
+      ? 'Version unavailable'
+      : 'Original CSV'
 
   useEffect(() => {
-    // Switching datasets or accounts invalidates any chart request in flight.
+    // A stored dataset selection is only valid while that dataset still exists.
+    if (datasetState !== 'ready') return
+    if (datasetId && !datasets.some((item) => item.id === datasetId)) {
+      setDatasetId('')
+      setVersionId('')
+      setVersionNotice('The previously selected dataset is no longer available. Choose another dataset.')
+      try { window.sessionStorage.removeItem(STORAGE_DATASET_KEY) } catch { /* storage may be disabled */ }
+    }
+  }, [datasets, datasetState, datasetId])
+
+  useEffect(() => {
+    if (!datasetId) {
+      setVersions([])
+      setVersionsError('')
+      setVersionsLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    setVersionsLoading(true)
+    setVersionsError('')
+    getPreprocessedVersions(token, datasetId)
+      .then((response) => {
+        if (controller.signal.aborted) return
+        const items = response.items ?? []
+        setVersions(items)
+        setVersionsLoading(false)
+        const current = versionIdRef.current
+        if (current && !items.some((item) => item.id === current)) {
+          setVersionNotice('The selected saved version is no longer available. Switched back to the original dataset.')
+          chooseVersion('')
+        }
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return
+        if (reason instanceof ApiError && reason.status === 401) {
+          onSessionExpiredRef.current(reason)
+          return
+        }
+        setVersions([])
+        setVersionsError(fieldErrorMessage(reason, 'Could not load saved dataset versions.'))
+        setVersionsLoading(false)
+      })
+    return () => controller.abort()
+    // chooseVersion only resets local state and storage for the current dataset.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [datasetId, token])
+
+  useEffect(() => {
+    // Switching datasets, versions, or accounts invalidates any chart request.
     requestIdRef.current += 1
     setChartLoading(false)
     if (!datasetId) {
@@ -146,7 +227,7 @@ export function VisualizationPage({
     setResult(null)
     setChartError('')
     setAutoUpdate(false)
-    getVisualizationColumns(token, datasetId, controller.signal)
+    getVisualizationColumns(token, datasetId, versionId || null, controller.signal)
       .then((info) => {
         if (controller.signal.aborted) return
         setColumnsInfo(info)
@@ -163,7 +244,7 @@ export function VisualizationPage({
         setColumnsLoading(false)
       })
     return () => controller.abort()
-  }, [datasetId, token])
+  }, [datasetId, versionId, token])
 
   useEffect(() => {
     // Invalidate in-flight responses when the requested configuration changes.
@@ -194,7 +275,7 @@ export function VisualizationPage({
     setChartLoading(true)
     setChartError('')
     try {
-      const response = await generateVisualization(token, buildVisualizationRequest(datasetId, chartType, config))
+      const response = await generateVisualization(token, buildVisualizationRequest(datasetId, chartType, config, versionId || null))
       if (requestId !== requestIdRef.current) return
       setResult(response)
       lastRunKeyRef.current = requestKey
@@ -211,13 +292,35 @@ export function VisualizationPage({
     }
   }
 
-  function chooseDataset(value: string) {
-    setDatasetId(value)
+  function clearChartState() {
     setAutoUpdate(false)
     setChartLoading(false)
     setChartError('')
     setResult(null)
     lastRunKeyRef.current = ''
+  }
+
+  function chooseDataset(value: string) {
+    setDatasetId(value)
+    setVersionId('')
+    setVersionNotice('')
+    clearChartState()
+    try {
+      if (value) window.sessionStorage.setItem(STORAGE_DATASET_KEY, value)
+      else window.sessionStorage.removeItem(STORAGE_DATASET_KEY)
+      if (value) window.sessionStorage.removeItem(storageVersionKey(value))
+    } catch { /* storage may be disabled */ }
+  }
+
+  function chooseVersion(value: string) {
+    setVersionId(value)
+    setVersionNotice('')
+    clearChartState()
+    try {
+      if (!datasetId) return
+      if (value) window.sessionStorage.setItem(storageVersionKey(datasetId), value)
+      else window.sessionStorage.removeItem(storageVersionKey(datasetId))
+    } catch { /* storage may be disabled */ }
   }
 
   function chooseChartType(value: VisualizationChartType) {
@@ -265,10 +368,10 @@ export function VisualizationPage({
       <section className="workspace-panel visualize-dataset-panel">
         <div className="panel-title">
           <div>
-            <h2>Dataset</h2>
-            <p>Charts are computed by the backend from your stored original CSV. The file is never modified.</p>
+            <h2>Dataset & version</h2>
+            <p>Charts are computed by the backend from the exact original CSV or saved processed version you select. No file is ever modified.</p>
           </div>
-          {dataset && <span className="status-pill">Original CSV</span>}
+          {dataset && <span className={`status-pill ${selectedVersion?.is_active ? 'status-pill-active' : ''}`}>{versionLabel}</span>}
         </div>
         {datasetState === 'loading' && <div className="upload-loading" role="status">Loading your datasets…</div>}
         {datasetState === 'error' && (
@@ -294,15 +397,34 @@ export function VisualizationPage({
                   {datasets.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                 </select>
               </label>
+              <label className="form-field dataset-select-field">
+                Dataset version
+                <select
+                  value={versionId}
+                  onChange={(event) => chooseVersion(event.target.value)}
+                  disabled={!datasetId || versionsLoading}
+                >
+                  <option value="">Original dataset</option>
+                  {versions.map((version) => (
+                    <option key={version.id} value={version.id}>
+                      v{version.version_number ?? '—'} · {version.name} · {formatNumber(version.row_count)} rows{version.is_active ? ' (active)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
               {dataset && (
                 <div className="dataset-facts" aria-label="Dataset information">
-                  <span><strong>{formatNumber(dataset.rowCount)}</strong> rows</span>
-                  <span><strong>{formatNumber(dataset.columnCount)}</strong> columns</span>
-                  {dataset.fileSize !== undefined && <span><strong>{(dataset.fileSize / 1024).toFixed(1)}</strong> KB</span>}
-                  <span><strong>{dataset.name}</strong> selected</span>
+                  <span><strong>{formatNumber(displayRows)}</strong> rows</span>
+                  <span><strong>{formatNumber(displayColumns)}</strong> columns</span>
+                  {displayFileSize !== undefined && <span><strong>{(displayFileSize / 1024).toFixed(1)}</strong> KB</span>}
+                  <span><strong>{selectedVersion?.name ?? dataset.name}</strong> selected</span>
                 </div>
               )}
             </div>
+            {versionsLoading && <div className="upload-loading" role="status">Loading saved dataset versions…</div>}
+            {versionsError && <div className="inline-alert" role="alert">{versionsError}</div>}
+            {versionNotice && <div className="inline-alert" role="status">{versionNotice}</div>}
+            {selectedVersion && <p className="config-note">Showing saved processed version <strong>{selectedVersion.name}</strong> (v{selectedVersion.version_number ?? '—'}){selectedVersion.is_active ? ' — this is the dataset’s active version.' : '.'} Choose “Original dataset” to compare against the uploaded source.</p>}
             {columnsLoading && <div className="upload-loading" role="status">Loading column profiles from the backend…</div>}
             {columnsError && <div className="inline-alert" role="alert">{columnsError}</div>}
             {columnsInfo && (

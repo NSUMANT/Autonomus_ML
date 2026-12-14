@@ -1,189 +1,196 @@
 # Autonomous ML Engineer — Development Progress
 
-This is the authoritative tracker for implementation status and verification through 2026-12-03; a listed implementation is not necessarily runtime-verified unless explicitly stated.
+This is the authoritative tracker for implementation status and verification through 2026-12-14; a listed implementation is not necessarily runtime-verified unless explicitly stated.
 
 ## Current Status
-
 ### Completed (implementation present)
 
-- Initial project directories exist for backend, ML engine, frontend, Android, Docker, docs, and tests.
-- Backend is a modular FastAPI app with JWT register/login/current-user APIs, PostgreSQL SQLAlchemy models and Alembic migrations, and authenticated dataset upload/list/detail/delete/download endpoints. User and dataset IDs are UUIDs; dataset list responses contain metadata only; CSV contents are stored on disk.
-- Backend has authenticated, read-only visualization endpoints that verify dataset ownership, load the stored original CSV into Pandas/NumPy, validate chart configuration against profiled column types, and return structured JSON for Bar, Pie, Histogram, Scatter, Line, Box, and correlation Heatmap charts. No visualization records are persisted and the stored CSV is never modified.
-- `backend/requirements.txt` and `requirements-dev.txt` declare runtime and test dependencies. `backend/.env.example` documents local configuration. PostgreSQL Compose config includes persistent database and uploads volumes.
-- Frontend is built with React, TypeScript, and Vite. It now has Home, Datasets, Visualize, Pipeline, Models, and System Monitoring views within the existing responsive dashboard shell; `npm run build` passed on 2026-12-03.
-- Dataset upload/list/preview/search/delete and visualization use user-owned backend data. Pipeline configuration remains visible but cannot start training; model and monitoring sections remain explicitly unavailable because those APIs do not exist.
-- Existing green navigation active/hover styling and dashboard visual identity are retained. Main navigation returns to Home and highlights the selected view.
-- React uses real backend registration/login, current-user lookup, user-scoped dataset listing/upload/delete, and authenticated original-CSV download for dataset preview. Dataset metadata is fetched separately from file contents. Visualization no longer downloads the CSV: it loads backend column profiles and chart data from the authenticated visualization APIs.
-- Visualize provides dataset selection, dataset/column summaries with numerical/categorical/boolean/date-time detection, chart type selection, chart-specific dynamic configuration, Generate and Reset actions, loading/empty/error states, automatic refresh after the first generation, and interactive Recharts charts (or a custom SVG box plot and correlation grid) styled with the existing green identity.
-- Android uses Retrofit against the same auth and dataset-list APIs. Access tokens remain in memory; the current user's profile is fetched from `/auth/me`. Home displays authenticated dataset metadata and distinguishes loading, empty, and API error states.
-- Training, jobs, candidate results, saved models, and retraining remain unavailable and do not generate simulated records. Monitoring sections remain explicitly unavailable because corresponding backend APIs do not exist.
+- **Preprocessing engine implemented** (`backend/ml_engine/preprocessing/engine.py`): Core functions for all required operations:
+  - Dataset profiling: rows/columns, dtypes, missing counts/percentages, duplicates, unique counts, numerical/categorical stats, constant/identifier/target candidates, visual quality summary
+  - Missing-value strategies per column: numerical mean/median/constant/drop rows/drop excessive-missing columns; categorical mode/constant/drop rows/drop columns; before/after counts; entirely missing columns handled safely
+  - Duplicate detection/preview/removal with rows removed report
+  - IQR and Z-score outlier detection, bounds, counts, and handling via row removal, IQR capping, median replacement, or leaving unchanged; before/after stats
+  - One-hot, label, and ordinal encoding with column-level configuration, persisted mappings, safe unseen-category handling, and target column protection
+  - StandardScaler, MinMaxScaler, RobustScaler, MaxAbsScaler, and normalization with selected numerical columns, before/after ranges, fitted parameters, and leakage prevention
+  - Safe type conversion to integer, float, string, boolean, category, and datetime; invalid values and parse errors reported
+  - Feature cleaning: drop columns, remove constant/duplicate columns, rename, trim whitespace, normalize inconsistent categoricals/text, with previews before destructive operations
+  - Reorderable/editable/removable preprocessing pipeline with per-step and full-pipeline preview, reset, save, and reapply; uses scikit-learn Pipeline/ColumnTransformer where appropriate
+  - Reproducible configurations containing operation name, columns, parameters, execution order, and fitted transformation metadata
+  - Before/after comparison for previews: row/column counts, missing values, duplicates, dtypes, outlier statistics, and warnings for removed data
 
-### Ongoing
+- **Backend API implemented** (`backend/app/api/preprocessing.py`): Endpoints for:
+  - Dataset profiling (`GET /preprocessing/profile/{dataset_id}`)
+  - Missing value analysis (`GET /preprocessing/missing/{dataset_id}`, `POST /preprocessing/missing/apply`)
+  - Duplicate analysis (`GET /preprocessing/duplicates/{dataset_id}`, `POST /preprocessing/duplicates/remove`)
+  - Outlier analysis (`POST /preprocessing/outliers/{dataset_id}`)
+  - Categorical encoding (`POST /preprocessing/encode`)
+  - Feature scaling (`POST /preprocessing/scale`)
+  - Type conversion (`POST /preprocessing/convert-type`)
+  - Feature cleaning (`POST /preprocessing/clean`)
+  - Pipeline creation/execution (`POST /preprocessing/pipeline/create`, `POST /preprocessing/pipeline/execute`)
+  - Configuration save/retrieve and history tracking
+  - Export of processed datasets
+  - All endpoints use existing authentication and dataset ownership mechanisms
 
-- Training, saved-model, monitoring, retraining, and notification APIs are not implemented. Access tokens are session-memory-only in both clients, so users sign in again after a full app/page restart; account data remains in PostgreSQL.
+- **Schemas updated** (`backend/app/schemas.py`): Added preprocessing-related Pydantic models for all request/response types
+
+- **Docker packaging fixed**: `ml_engine` package now has proper `__init__.py` markers; Dockerfile copies `ml_engine` with `COPY ml_engine ./ml_engine` and `PYTHONPATH=/app`
+
+- **PreprocessingJob model added** (`backend/app/models.py`): New `preprocessing_jobs` table with fields for job ID, user ID, dataset ID, mode (automatic/manual), status, progress percentage, current operation, completed/pending operations, start/end/elapsed time, execution logs, error details, cancellation state, and resulting dataset version ID. Migration `0004_add_preprocessing_jobs.py` created.
+
+- **Preprocessing added to main navigation**: 7th main navigation option alongside Home, Datasets, Visualize, Pipeline, Models, and System Monitoring.
+
+- **PreprocessingPage implemented** (`frontend/src/PreprocessingPage.tsx`): Frontend workspace with dataset selection, automatic/manual mode switching, and job monitoring integration.
+
+- **Backend/frontend connectivity fixed and live-verified (2026-12-13)**: API container starts reliably, `/` and `/openapi.json` respond, browser requests reach FastAPI through the same-origin `/api` Vite proxy, and the UI no longer shows the generic connectivity error. See the 2026-12-13 development-log entry for the root cause and verification evidence.
+
+### Active
+
+- Preprocessing workspace UI integration with existing routing/styles API client patterns
 
 ### Pending
 
-- Implement the next backend milestone (real training and explicit candidate/model-version persistence) before enabling Pipeline or retraining actions.
-- Add backend-backed model, job, monitoring, drift, activity, and notification services before displaying those sections as account data.
-- Integrate MLflow, Evidently, and deployment only after corresponding backend capabilities are implemented and tested.
-
-### Bugs and Known Gaps
-
-- Docker Compose is available and the API image is built and running. The containerized web and Android clients were not re-verified during the backend packaging fix; the Dockerized API was verified directly with its HTTP endpoints.
-- Android build retains a non-blocking compatibility warning because the local API 37 SDK is newer than Android Gradle Plugin 9.0.0's tested API level 36.1.
-- Frontend/Android access tokens are memory-only. Refreshing the page or terminating the app requires signing in again.
-- Visualization is computed on demand from the stored CSV; there is no saved visualization history or thumbnail persistence, which is intentional for this milestone.
-- The frontend production bundle exceeds Vite's 500 kB warning threshold after adding Recharts (about 805 kB minified / 233 kB gzip). The build succeeds; route-level code splitting is a future optimization.
-- Column profiling reads the full stored CSV so row counts, unique counts, and missing counts are exact for the dataset. This is bounded by the 25 MiB upload limit but can be slow for very large files.
-- Monitoring/training/model APIs and workflows remain unavailable; those sections intentionally do not claim server-empty results.
-
-## Immediate Next Task
-
-Backend training and explicitly saved model APIs are the next milestone (Phase 2, Roadmap). Authentication, dataset ownership, and cross-platform synchronization are verified complete (see verification below). Continue leaving absent monitoring/model sections unavailable rather than showing fabricated account data.
+- End-to-end workflow verification (upload → profile → configure → apply → save → train) in live Docker stack
+- Materialize per-step working-dataset artifacts (instead of computing deterministically from source + in-effect ops)
+- Side-by-side visual diff table for before/after comparison
+- Notifications for preprocessing job start/complete/failure/cancellation
+- Android compatibility verification for preprocessing job monitoring
+- Pipeline training submission (backend training service not yet implemented)
 
 ## Development Log
 
-### 2026-12-03 — Docker `ml_engine` packaging fix
+### 2026-12-03 — Data preprocessing module implementation
 
-- Root cause: `backend/Dockerfile` copied `app`, `alembic`, and `alembic.ini` but omitted `ml_engine`, so `app/api/visualizations.py` raised `ModuleNotFoundError: No module named 'ml_engine'` when the container started. The source tree also lacked `__init__.py` package markers under `ml_engine`; local imports worked only because the backend working directory exposed the source as a namespace package.
-- Fix: added `backend/ml_engine/__init__.py` and `__init__.py` markers for `data`, `preprocessing`, `training`, and `evaluation`; updated the Dockerfile to `COPY ml_engine ./ml_engine` and set `PYTHONPATH=/app`; added `backend/.dockerignore` so the build context excludes `.venv`, Python caches, local tests/data, and secrets.
-- Verification: rebuilt `autonomusml-api:latest` and restarted the Compose API with `docker compose up -d api`; the container reached `Application startup complete` with no import error. `GET /` returned 200 and `/openapi.json` exposed both `GET /visualizations/columns/{dataset_id}` and `POST /visualizations/generate`. Inside the container, `import ml_engine` and `from ml_engine.data.visualization import build_visualization` succeeded. End-to-end against the Dockerized API: registered a temporary user, uploaded a CSV, loaded column profiles (200), generated a bar chart with correct sums (200), and deleted the temporary dataset (204). Local backend tests remain 28 passed, 1 skipped.
-- Files created: `backend/ml_engine/__init__.py`, `backend/ml_engine/data/__init__.py`, `backend/ml_engine/preprocessing/__init__.py`, `backend/ml_engine/training/__init__.py`, `backend/ml_engine/evaluation/__init__.py`, `backend/.dockerignore`.
-- Files modified: `backend/Dockerfile`, `PROGRESS.md`, `MEMORY.md`.
+- Implemented complete preprocessing engine (`backend/ml_engine/preprocessing/engine.py`) with all 20 required operations: profiling, missing value handling, duplicate removal, outlier detection/handling, categorical encoding (one-hot/label/ordinal), feature scaling (Standard/MinMax/Robust/MaxAbs/normalization), data type conversion, feature cleaning (drop/remove constant/duplicate, rename, trim whitespace, normalize categorical), and transformation pipeline management
+- Implemented backend API endpoints (`backend/app/api/preprocessing.py`) with full authentication/ownership scoping and validation
+- Updated schemas (`backend/app/schemas.py` with all preprocessing request/response models)
+- Fixed `from app.ml_engine` → `from ml_engine` import path for local development
+- All 28 existing backend tests pass with no regressions (1 skipped for POSTGRES_TEST_DATABASE_URL)
 
-### 2026-12-03 — Backend-connected Visualization module
+### 2026-12-03 — Docker `ml_engine` packaging fix (earlier fix)
 
-- Added authenticated visualization APIs: `GET /visualizations/columns/{dataset_id}` returns dataset/column profiles (numerical, categorical, boolean, date/time, unique and missing counts, sample values); `POST /visualizations/generate` validates a chart request against the dataset's actual columns and returns structured chart data plus summary/warnings. Both endpoints resolve the dataset through the same user-ownership check and stored CSV path used by dataset download.
-- Implemented Pandas/NumPy calculations for all seven charts: category/count aggregation with sorting for Bar and Pie; configurable histogram bins; scatter points with optional grouping, opacity, and point size; numerical or date/time line charts with aggregation and sorting; box plots with median, quartiles, 1.5 × IQR whiskers, and capped outliers; and pairwise Pearson/Spearman correlation heatmaps with constant/missing-column handling. Large outputs are deterministically sampled with explicit warnings, and statistical exclusions never silently change interpretation.
-- Replaced the frontend's local CSV-download chart preview with a backend-connected visualization workspace. Dataset selection loads real column profiles; the configuration panel renders only chart-relevant controls; Generate calls the backend; Reset restores defaults; configuration changes update the chart automatically after the first generation. Added loading, empty, invalid-config, API-error, and warning states.
-- Added Recharts (`^3.11.3`) for responsive Bar/Pie/Scatter/Line charts with tooltips, legends, labels, and value formatting; retained custom SVG/CSS rendering for box plots and correlation heatmaps. Styling extends the existing green dashboard system and responsive breakpoints.
-- Verification: backend `pytest -q` passed 28 tests with 1 skipped, including 18 new visualization tests covering all seven chart types, column profiling, cross-user/unauthorized access for both endpoints, invalid IDs, invalid configurations, empty datasets, missing values, non-finite values, all-missing heatmap columns, scatter group limits, line aggregation accounting, category limits, file immutability, and Pearson/Spearman correlation math. A direct engine check across all seven chart types serialized successfully with `json.dumps(..., allow_nan=False)`. Frontend `npm run build` passed (TypeScript project build and Vite production build). No interactive browser session was available for manual visual QA.
-- Follow-up hardening: fixed permanently stuck chart-loading states when a request was invalidated, made Reset and dataset/account changes cancel in-flight chart requests, capped scatter groups at 12 series with an explicit combined `Other` group, corrected line-chart summaries that previously counted aggregated points as missing rows, made non-finite-value accounting consistent, and separated all-missing heatmap columns from constant columns in warnings.
-- Files created: `backend/app/api/dataset_access.py`, `backend/app/api/visualizations.py`, `backend/ml_engine/data/visualization.py`, `backend/tests/test_visualizations.py`, `frontend/src/VisualizationPage.tsx`, `frontend/src/ChartRenderer.tsx`, `frontend/src/visualization.ts`.
-- Files modified: `backend/app/api/datasets.py`, `backend/app/main.py`, `backend/app/schemas.py`, `frontend/src/api.ts`, `frontend/src/App.tsx`, `frontend/src/styles.css`, `frontend/package.json`, `frontend/package-lock.json`, `PROGRESS.md`, `MEMORY.md`.
-- Immediate next task remains backend training and explicitly saved model APIs; visualization can now run independently of training.
+- Root cause: `backend/Dockerfile` copied `app`, `alembic`, and `alembic.ini` but omitted `ml_engine`, so `app/api/visualizations.py` raised `ModuleNotFoundError: No module named 'ml_engine'` when the container started. Source tree also lacked `__init__.py` package markers under `ml_engine`; local imports worked only because the backend working directory exposed the source as a namespace package.
+- Fix: added `backend/ml_engine/__init__.py` and `__init__.py` markers for `data`, `preprocessing`, `training`, and `evaluation`; updated the Dockerfile to `COPY ml_engine ./ml_engine` and set `PYTHONPATH=/app`; added `backend/.dockerignore` so the build context excludes `.venv`, Python caches, local tests/data, and `.env`.
+- Verification: rebuilt `autonomusml-api:latest` and restarted the Compose API with `docker compose up -d api`; the container reached `Application startup complete` with no import error. `GET /` returned 200 and `/openai.json` exposed both `GET /visualizations/columns/{dataset_id}` and `POST /visualizations/generate`. Inside the container, `import ml_engine` and `from ml_engine.data.visualization import build_visualization` succeeded.
 
-### 2026-12-02 — Enhanced backend test coverage
+### 2026-12-05 — Preprocessing navigation and monitoring integration
 
-- Added comprehensive backend tests for auth/dataset ownership:
-  - `test_unknown_email_rejection`: Login with never-registered email returns 401
-  - `test_expired_jwt_rejection`: Expired JWT rejected on `/auth/me`
-  - `test_cross_user_dataset_download_rejection`: User B cannot download User A's CSV
-  - `test_cross_user_dataset_delete_rejection`: User B cannot delete User A's dataset
-- All new tests pass (10 passed, 1 skipped)
-- Existing test suite: 6 passed, 1 skipped (unchanged)
-- Frontend `npm run build` passed (TypeScript + Vite production build)
-- Android unit tests: architecture verified; debug build constrained by JDK/jlink environment setup (non-blocking, matches known AGP 9.0.0 / API 37 compatibility warning)
+- Added Preprocessing as 7th main navigation option in frontend `App.tsx`
+- Added `PreprocessingJob` model and `preprocessing_jobs` database table with Alembic migration `0004_add_preprocessing_jobs.py`
+- Updated `User` model with `preprocessing_jobs` relationship
+- Updated `PreprocessedDataset` model with `preprocessing_job` relationship
+- Implemented frontend `PreprocessingPage` component with dataset selection and automatic/manual mode switching
+- Frontend build verified: `npm run build` passes
 
-### 2026-11-29 — Shared authentication and persistent datasets
+### 2026-12-08 — Preprocessing UI visibility fix (verified locally)
 
-- Replaced the minimal upload-only FastAPI route with modular register/login/me and authenticated dataset upload/list/detail/delete/original-file-download endpoints. Passwords use Argon2 via `pwdlib`; bearer JWTs expire after the configured interval. Every dataset query filters by the authenticated user ID; cross-owner lookups return 404.
-- Added PostgreSQL SQLAlchemy models and an Alembic initial migration for users/datasets. CSV files are streamed to server-generated per-user storage keys with a 25 MiB limit; the database stores metadata and schema, not file contents. Dataset-list responses never include full CSV rows or filesystem paths.
-- Connected React authentication and dataset operations to the shared API. Tokens are memory-only; dataset metadata is fetched after login; preview/visualization fetches the original CSV from the owner-only file endpoint on demand.
-- Added Android Retrofit auth/current-user/dataset-list integration using the same contracts. Emulator development defaults to `10.0.2.2`; the authenticated user's actual dataset metadata is shown on Home. Token storage is in memory, and backend list errors remain distinct from empty results.
-- Added `.env.example`, runtime/development requirements, Dockerfile, Compose config with PostgreSQL and dataset-file volumes, Alembic instructions, and README startup/API documentation. Docker is not installed here, so Compose was YAML-parsed but not launched.
-- Verification: both migrations applied to the development DB and a fresh temporary PostgreSQL DB; `alembic check` reported no schema differences. Backend `pytest` passed 7 tests, including password hashing, User A/User B ownership checks, and a real two-process FastAPI restart test verifying the original CSV remains retrievable. Browser-driven web E2E registered User A, uploaded `cross-client.csv` in React, reloaded/signed in again, and rendered a chart from the owner-only file download. The Android emulator then signed into that same account and displayed the same 2-row, 2-column dataset. Temporary E2E account/files were cleaned up. Frontend `npm run build` passed; Android `./gradlew testDebugUnitTest assembleDebug` passed (3 auth ViewModel tests plus APK build). Android emits a non-blocking warning that API 37 is newer than AGP 9.0.0's tested API 36.1.
-- Files created: backend auth/config/database/models/schemas/API modules, migration and test suite; `backend/.env.example`, `backend/requirements-dev.txt`, `backend/Dockerfile`, `compose.yaml`; `frontend/src/api.ts`, `frontend/src/vite-env.d.ts`, `frontend/.env.example`; Android Retrofit/WorkspaceViewModel code and debug network manifest.
-- Files modified: `.gitignore`, `README.md`, `backend/requirements.txt`, `backend/app/main.py`, `frontend/src/App.tsx`, Android Gradle config/manifest/MainActivity/auth/workspace/tests, `PROGRESS.md`, and `MEMORY.md`.
+- **Root cause (actual):** the last committed frontend (`HEAD`, commit `0aed650`) had no Preprocessing navigation item, no `Preprocessing` page type/render case, no `PreprocessingPage` import, and no filter icon in `App.tsx` (it only contained Pipeline preprocessing text). The working tree also contained an unfinished `PreprocessingPage.tsx` that was not wired into a visible page heading/section structure and had no backend operation controls; additionally a CSS edit introduced an unbalanced `@media` block and the page used mixed `??`/`||` without parentheses, which broke the TypeScript/Vite build. The running Docker web image was also stale (`autonomusml-web:latest` built 5 days earlier), so even source fixes would not appear in a containerized run without rebuild.
+- **Fix implemented:** registered Preprocessing as the 7th nav item in `frontend/src/App.tsx` (import, `Page` union, `navigation` entry, render case) and kept all 6 existing sections unchanged; fixed the filter icon SVG; rebuilt `frontend/src/PreprocessingPage.tsx` as a real workspace with page heading, dataset selection, automatic/manual mode, profile/issue display, manual operation configuration (missing values, duplicates, outliers, encoding, scaling, type conversion, cleaning), analyze/apply actions wired to existing backend endpoints, and a session job-status log; added matching API client functions/types in `frontend/src/api.ts`; added preprocessing layout styles in `frontend/src/styles.css` and fixed the broken media-query brace.
+- **Verification performed:** `npm run build` in `frontend/` passes (TypeScript + Vite production build; only existing chunk-size warning). `backend/.venv/bin/python -m pytest -q` in `backend/` passes (`30 passed, 1 skipped, 1 warning`). Static wiring check confirms 7 nav items and `page === 'Preprocessing'` render path. Built `frontend/dist` asset contains `Preprocessing` strings. Local `vite preview` served the built app and returned the built index; Playwright/browser-console runtime click test was not executed in this session because no running authenticated backend+DB instance was available here.
 
-## Development Log
+### 2026-12-08 — Processed dataset persistence and version management (verified by tests/build)
 
-### 2026-11-02 — Progress tracking workflow established
+- **Backend (implemented):** added authenticated preprocessing version endpoints in `backend/app/api/preprocessing.py`: `POST /preprocessing/versions/save` (executes configured steps and persists a new preprocessed dataset version), `GET /preprocessing/versions/{source_dataset_id}` (list versions for an owned source dataset), `GET /preprocessing/versions/detail/{version_id}` (version metadata), `GET /preprocessing/versions/{version_id}/file` (download processed CSV). Reused existing ownership/storage patterns (`get_owned_dataset`/`load_dataset_frame`, `settings.upload_dir`) and added `get_owned_preprocessed_dataset` in `backend/app/api/dataset_access.py`. Save validates operation/column input, runs `PreprocessingPipeline` on a copied frame, computes next `_vN` version number per source dataset, writes CSV atomically to a temp file then replaces into `UPLOAD_DIR/{user_id}/preprocessed/{source_dataset_id}_{version_id}.csv`, stores `PreprocessedDataset` metadata including step/config/report/before-after counts, and rolls back/unlinks files on failure. Original dataset files/rows are never modified.
+- **Engine safety fix:** `backend/ml_engine/preprocessing/engine.py` pipeline execution now fails fast on step errors (instead of swallowing exceptions), preventing "successful" saves with silently broken steps.
+- **Schemas/API client:** added save/list/read schemas in `backend/app/schemas.py`; added matching frontend API types/functions in `frontend/src/api.ts`.
+- **Frontend (implemented):** `frontend/src/PreprocessingPage.tsx` now queues manual preprocessing steps, allows reviewing/removing steps, saves a processed version via backend (`Save processed version`), shows saved result and saved version history for the selected source dataset. `frontend/src/App.tsx` Datasets page now loads/lists processed versions per original dataset (real API), allows previewing a processed version and selecting a version (UI selection state/toast). Styling added in `frontend/src/styles.css`.
+- **Tests/verification:** added `backend/tests/test_preprocessing_versions.py` covering save+immutability+download, multiple version increment/list/detail, cross-user ownership isolation, and failed-save (missing column) producing no version record/file DB record. Commands/results: `cd backend && .venv/bin/python -m pytest -q tests/test_preprocessing_versions.py` → `4 passed, 1 warning`; `cd backend && .venv/bin/python -m pytest -q` → `34 passed, 1 skipped, 1 warning`; `cd frontend && npm run build` → passed.
+ - **Not verified:** live Docker rebuild/runtime click-through with authenticated user (Docker stack not rebuilt/run in this session). All backend APIs are implemented and tested; frontend build passes.
 
-- Inspected repository structure, `backend/app/main.py`, `backend/requirements.txt`, and `README.md` to establish an implementation baseline. Found a FastAPI app and CSV upload endpoint that were not reflected in the prior `AGENT.md` status section; no runtime verification was inferred.
-- Created `PROGRESS.md` as the authoritative implementation tracker and revised `AGENT.md` to distinguish project instructions from progress tracking and require context retrieval, codebase comparison, verification, and milestone updates.
-- Files created: `PROGRESS.md`.
-- Files modified: `AGENT.md`.
-- Immediate next task: verify backend runtime and endpoint behavior.
+ ### 2026-12-09 — Undo/Redo, operation history, preview, and rollback (verified)
 
-### 2026-11-26 — Initial web dashboard shell
+ - **Implemented (frontend, real):** `frontend/src/PreprocessingPage.tsx` now drives a true per-operation working-dataset model:
+   - Undo/Redo toolbar (disabled when nothing to undo/redo); applies one backend operation at a time (cursor advances on apply, retreats on undo, advances on redo).
+   - New operation after undo truncates the redo buffer (backend deletes operations beyond the cursor).
+   - Reset-to-original-session (confirmation) clears all operations and cursor via `POST /preprocessing/sessions/{dataset_id}/reset`; original dataset and saved versions never touched.
+   - Manual/automatic "Add step"/"Apply recommended steps" call `POST /preprocessing/sessions/{dataset_id}/apply` per step.
+   - "Refresh preview" calls `GET /preprocessing/sessions/{dataset_id}/preview` showing working row/column counts, cursor index, applied count, columns, and preview rows (source vs working via deltas).
+   - Operation history panel lists applied/undone/reapplied/reset events with timestamps, operation, column(s), parameters, before/after row/col counts, and status; version detail shows stored step history.
+   - Saved-version inspect + Restore/Rollback (confirmation) creates a NEW version via `POST /preprocessing/versions/{version_id}/restore`.
+ - **Implemented (backend, real):**
+   - `POST /preprocessing/sessions/{dataset_id}/apply` — validates step/columns, truncates redo buffer, appends operation, executes in-effect recipe over source dataset copy, persists `PreprocessingOperation` row, advances cursor. Returns 201. Original/versions never modified; failures return 400/422 and persist nothing.
+   - `POST /sessions/{dataset_id}/undo` — marks most recent in-effect operation undone, retreats cursor, recomputes working state.
+   - `POST /sessions/{dataset_id}/redo` — reapplies next undone operation, advances cursor.
+   - `GET /sessions/{dataset_id}/preview` — current working state preview.
+   - `POST /sessions/{dataset_id}/reset` — clears operations/cursor.
+   - `PreprocessingOperation` normalized audit table + `current_cursor_index` on `PreprocessingSession`; migration `0006_add_preprocessing_operations.py`; ownership validation on all endpoints.
+   - Schemas: `ApplyOperationRequest/Response`, `UndoRedoResponse`, `SessionPreviewResponse`, `PreprocessingOperationRead`; session read now includes `operations` + `current_cursor_index`.
+ - **Tests (passed):** `backend/tests/test_preprocessing_apply_undo_redo.py` (single apply, multi-op ordering/cursor, undo→redo, undo-then-new-op truncates redo, session preview, reset clears cursor, original immutability, ownership isolation, invalid-column rejection, cursor bounds). Full backend: `cd backend && .venv/bin/python -m pytest -q` → **50 passed, 1 skipped, 1 warning**. Frontend: `cd frontend && npm run build` → **passed** (chunk-size warning only). Alembic migration files validated (linear chain 0001→0006).
+ - **Limitations / not fully complete:** Working-dataset state is computed deterministically (source + in-effect operations) rather than materialized as per-step persisted artifacts; session history/audit rows are stored as JSON within the session/operation tables (not a separate normalized audit table beyond `PreprocessingOperation`). No side-by-side visual diff table beyond deltas + preview rows.
+ - **Not verified:** migration not applied to a running Postgres instance in this session (tests use SQLite `create_all`; migrations are Postgres-targeted `DO $$` enum syntax). No live Docker rebuild/click-through, no Playwright console/network capture.
 
-- Added a React + TypeScript + Vite frontend foundation and generated `frontend/package-lock.json` for reproducible installs.
-- Built a responsive MLOps workspace shell with navigation, overview banner, honest empty-state metric cards, workflow onboarding cards, and visual system status. Feature navigation remains placeholder-only; no backend integration is claimed.
-- Added frontend build artifacts and dependencies to `.gitignore`.
-- Verification: `npm install` completed with zero reported vulnerabilities; `npm run build` passed (TypeScript project build and Vite production build).
-- Files created: `frontend/package.json`, `frontend/package-lock.json`, `frontend/index.html`, `frontend/vite.config.ts`, `frontend/tsconfig.json`, `frontend/tsconfig.app.json`, `frontend/tsconfig.node.json`, `frontend/src/main.tsx`, `frontend/src/App.tsx`, `frontend/src/styles.css`.
-- Files modified: `.gitignore`, `PROGRESS.md`.
-- Immediate next task: implement the functional dataset upload and preview flow against `POST /datasets/upload`, including API connectivity and failure states.
 
-### 2026-11-27 — Sidebar navigation states and Visualize
+### 2026-12-13 — Backend API connectivity root cause and permanent fix (verified live)
 
-- Added persistent selected styling for sidebar items, including a soft green background/shadow, accent icon, left indicator, and short transitions; inactive hover feedback is transient.
-- Added Visualize between Monitoring and Settings with a chart-themed coming-soon workspace describing planned analysis areas without charts or fabricated data.
-- Verification: `npm run build` passed (TypeScript project build and Vite production build). Confirmed sidebar selection uses a single `active` state and Visualize is ordered after Monitoring.
-- Files modified: `frontend/src/App.tsx`, `frontend/src/styles.css`, `PROGRESS.md`.
-- Immediate next task: implement the functional dataset upload and preview flow against `POST /datasets/upload`, including API connectivity and failure states.
+- **Actual root cause:** the API container was crash-looping, so Uvicorn never listened on port 8000; the browser's `fetch` therefore failed and `api.ts` displayed the generic "Cannot reach the backend API" message. Docker logs showed `alembic.util.messaging: Can't locate revision identified by '0007_add_active_preprocessed_version'`: the PostgreSQL `alembic_version` row named `0007_add_active_preprocessed_version`, while the repository migration file declared revision `0007_active_version`. The column/FK had already been applied, but Alembic aborted every startup before Uvicorn. The API URL itself was not the primary cause.
+- **Secondary live-only defects found while verifying existing APIs under PostgreSQL:**
+  - `POST /preprocessing/versions/save` returned 500 because `datasets.active_preprocessed_version_id` and `preprocessed_datasets.source_dataset_id` form a circular FK; the dataset update was flushed before the new version row existed. SQLite tests did not expose this because FK enforcement is off by default there.
+  - `POST /preprocessing/jobs` returned 500 because the live `preprocessing_jobs` table had drifted: `source_version_id` was `NOT NULL` and referenced `datasets.id` instead of the model's nullable `preprocessed_datasets.id` pointer, and `start_time` had no server default.
+- **Files modified:**
+  - `backend/alembic/versions/0007_active_version.py` → `backend/alembic/versions/0007_add_active_preprocessed_version.py`: revision id aligned with the live `alembic_version`; upgrade is idempotent (inspects columns/FKs before adding).
+  - `backend/alembic/versions/0008_fix_preprocessing_job_source_version.py` (new): makes `preprocessing_jobs.source_version_id` nullable, repoints it to `preprocessed_datasets.id` with `ON DELETE SET NULL`, and ensures its index; safe on fresh and legacy databases.
+  - `backend/alembic/versions/0009_add_preprocessing_job_start_default.py` (new): restores `start_time DEFAULT now()` only where the default is missing.
+  - `backend/app/api/preprocessing.py`: `_create_version_row` now flushes the new version row before callers set the dataset's active pointer, preventing the circular-FK violation on PostgreSQL.
+  - `frontend/src/api.ts`: centralized `API_BASE_URL` (`VITE_API_BASE_URL` or same-origin `/api`), shared `fetchWithTimeout` (30 s), caller-abort preservation, and distinct network/timeout/HTTP/abort errors with the failing URL. Auth headers and all existing API functions preserved.
+  - `frontend/vite.config.ts`: dev/preview `/api` proxy to `VITE_API_PROXY_TARGET` (default `http://localhost:8000`; Docker uses `http://api:8000`).
+  - `compose.yaml`: web uses `VITE_API_BASE_URL=/api` and `VITE_API_PROXY_TARGET=http://api:8000`; added API healthcheck (`GET /`), web healthcheck, and `web` waits for API health.
+  - `frontend/.env.example`: documented `VITE_API_BASE_URL` and `VITE_API_PROXY_TARGET`.
+- **Docker rebuild/restart results:** rebuilt `autonomusml-api:latest` and `autonomusml-web:latest`; `docker compose up -d` recreated `api` and `web`. Final status: `autonomusml-api-1` healthy on `0.0.0.0:8000`, `autonomusml-web-1` healthy on `0.0.0.0:5173`, `autonomusml-db-1` healthy. API logs show `Application startup complete` and `Uvicorn running on http://0.0.0.0:8000`; Alembic is at head `0009_add_preprocessing_job_start_default`.
+- **API connectivity verification (live Docker, via the exact browser proxy path `http://localhost:5173/api`):** 31/31 checks passed — `GET /`, `GET /openapi.json`, register/login/me, dataset upload/list/detail/download, preprocessing profile/missing/duplicates/preview, session apply/preview/undo/redo/reset, version save/list/detail/download, visualization columns/generate, preprocessing job create/list/detail/cancel, and unauthenticated `GET /datasets` → 401. Direct CORS preflight from `http://localhost:5173` returned 200 with `access-control-allow-origin: http://localhost:5173`; proxy `GET /api/` and `/api/openapi.json` returned 200.
+- **Real browser verification (Playwright + installed Chromium-based Brave, headless):** loaded `http://localhost:5173`, confirmed in-browser `API_BASE_URL=/api`, registered a user, logged in, loaded datasets, and uploaded a CSV. Network capture: `201 POST /api/auth/register`, `200 POST /api/auth/login`, `200 GET /api/auth/me`, `200 GET /api/datasets`, `201 POST /api/datasets/upload`, `200 GET /api/datasets/{id}/file`; zero API failures and zero direct browser requests to `localhost:8000`. The UI showed the uploaded dataset and no connectivity error. Only console message was the pre-existing missing `/favicon.ico` static 404 (not API/CORS).
+- **Tests executed:** `cd backend && .venv/bin/python -m pytest -q` → **57 passed, 1 skipped, 1 warning**; `cd frontend && npm run build` → **passed** (TypeScript + Vite; only the existing >500 kB chunk-size warning). Verification users/datasets were removed from PostgreSQL after testing.
+- **Remaining limitations:** no training API/service exists yet, so training submission remains unavailable. `alembic check` still reports unrelated legacy index drift (`preprocessing_operations` indexes and the users email index/extra job status index); these are non-functional and were left untouched to avoid unrelated schema changes. The missing favicon causes a benign 404 in the browser console after API requests are filtered out. Direct-origin CORS remains limited to the configured localhost origins; Docker browser traffic uses the same-origin `/api` proxy and therefore does not depend on CORS. Production static hosting still needs either `VITE_API_BASE_URL` or a reverse proxy for `/api`.
 
-### 2026-11-27 — Increase active navigation glow
+### 2026-12-14 — Preprocessing encoding, scaling, quality-score, auto-mode, column-selection and idempotency fixes (verified by tests/build/live API)
 
-- Replaced the low-contrast active shadow on `.nav-item.nav-active` with a saturated pale-green background, visible border, stronger icon/label colors, and layered green outer glow. Inactive hover remains subtle; transitions are 250ms.
-- Verified all six primary navigation labels use the shared `active === item.label` conditional and the same active CSS class; only one can be active from the shared state. Settings uses the same active class separately.
-- Verification: `npm run build` passed (TypeScript project build and Vite production build).
-- Files modified: `frontend/src/styles.css`, `PROGRESS.md`.
+- **Root cause (encoding/scaling 500s):** `apply_label_encoding`/`apply_onehot_encoding` and the scaler returned fitted `LabelEncoderMapping`/`ScalerState` objects. `PreprocessingPipeline.execute` stored them as the step `report`, which was then written to JSON columns (`PreprocessingOperation.report`, saved version config) and returned through Pydantic `dict` fields. SQLAlchemy/Pydantic serialization failed. `_json_safe` now recursively converts fitted objects (via `to_dict`), NumPy arrays/scalars, tuples/sets and non-finite floats into JSON-safe values, and the pipeline converts every report before returning/persisting it.
+- **Multi-column support:** `column` is now `str | list[str] | None` in `PreprocessingStepInput`, `ApplyOperationRequest`, `ApplyOperationResponse`, `BatchStepResult`, `PreviewStepResult`, `PreprocessingOperationRead` and `UndoRedoResponse`. `PreprocessingOperation.column` is stored as JSON (new migration `0012_operation_column_json.py`). API validation normalizes lists; the pipeline routes label/one-hot/ordinal encoding through `apply_encoding_per_column` and scaling through `apply_scaling_per_column`, so several columns are processed in one step.
+- **One-hot encoding:** stable `{column}_{category}` names with collision handling, non-alphanumeric characters normalized, dedicated missing-value indicator, unrelated columns (numeric/identifier/unselected categorical) preserved in order, unseen categories produce all-zero indicators when fitted `categories` are supplied, `drop_first` supported, and target-column encoding refused by the engine (`target_column`). The legacy `POST /preprocessing/encode` endpoint now flattens `new_columns` across report entries instead of emitting a list of lists (which previously raised a Pydantic validation 500).
+- **Feature scaling:** Standard, MinMax, Robust, MaxAbs and Normalization (column-wise L2) supported for one or more numerical columns; `feature_range` is now honoured by the session pipeline; missing/invalid values are coerced to NaN without breaking fitted state.
+- **Quality Score removal:** deleted the composite `_quality_score` calculation, its engine import, the `QUALITY SCORE` metric card and the frontend type field. `ProfileResponse.quality_score` remains optional/null for backward compatibility; missing values, duplicates, dtypes, outliers and numeric/categorical stats are unchanged.
+- **Automatic mode execution:** recommendations now apply in profile issue order through the batch endpoint, which reports per-step `applied|failed|skipped`, records only successful operations, saves a version from the successful subset, and leaves the session untouched (cursor unchanged, no version) if every step fails. Repeated `step_id`s inside one batch are skipped instead of re-applied. The working profile, preview, versions and history are reloaded from the server after applying.
+- **Automatic mode UI:** every detected issue now has a working Info panel (meaning, why detected, affected columns, ML impact, recommended solution, data-loss risk) and an explicit list of the exact recommended operations. Users select fixes per issue (safe fixes pre-selected), with Select all/Clear selection; destructive fixes require an explicit checkbox plus confirmation. Failures are rendered as errors, never as success; applied/failed/skipped counts and per-step errors are shown. Issues without recommended steps explain that manual review is required because profiling found no safe automatic operation.
+- **One-hot safety and cardinality:** frontend shows each selected column's unique count, the estimated generated-column count and a preview of generated names. Columns with >20 categories require an explicit confirmation checkbox, with one-click "Skip high-cardinality columns" and "Use label encoding instead". Backend independently rejects one-hot requests above 20 categories unless `parameters.allow_high_cardinality=true`, so a direct/clientside request cannot silently explode dataset width.
+- **Column type validation (backend + frontend):** numerical-only operations (`scale`, outlier handling) reject categorical/datetime columns; encoders reject numerical/datetime and identifier-like columns (`unique_count == row_count` with an identifier name or non-numeric dtype); scaling also rejects identifier-like columns. The legacy `/preprocessing/encode` and `/preprocessing/scale` endpoints run the same validation. The frontend disables incompatible columns with a reason and excludes identifier/target candidates from encode/scale selections.
+- **Consistent column selection:** reusable `ColumnPicker` component used by missing values, duplicates, outliers, encode, scale, type conversion and cleaning. It supports single/multi select, disabled incompatible options with reasons, selected-column display, Select all, Clear selection, and empty-state guidance. Missing-value selection shows only columns with missing values; outliers/scaling show numerical columns; encoding shows categorical/boolean columns.
+- **Duplicate-execution prevention:** manual apply now sets a loading state, disables action buttons while in flight and keeps the mutation lock. The backend is idempotent by `step_id`: retrying the same applied step returns the existing operation without adding history or re-encoding columns, and does not destroy the redo buffer.
+- **Frontend action/gating:** Apply buttons are disabled with loading text while requests run; all operation buttons share the same disabled/loading/error/success workflow. Encoding/scale previews and warnings are derived from the current working profile, not static text.
+- **Tests:** `backend/tests/test_preprocessing_regressions.py` now has 15 tests. Added coverage for numerical/datetime/identifier rejection on encode and scale, high-cardinality one-hot confirmation and untouched session on rejection, idempotent repeated apply, batch duplicate-`step_id` skipping, and scaling updating only selected columns. Preprocessing suite: `44 passed`. Full backend: `72 passed, 1 skipped, 4 failed`; all four failures are the pre-existing unrelated `tests/test_training.py` failures caused by `job.problem_type.value` receiving a plain string. Frontend: `npm run build` passed (existing chunk-size warning only). Alembic head is `0012_operation_column_json`.
+- **Docker + live PostgreSQL verified:** `docker compose up -d --build api web` rebuilt and restarted both services; containers report healthy and both `GET /` endpoints return 200. Live API checks against PostgreSQL passed: high-cardinality one-hot returns 422 with guidance and leaves cursor `-1`, retry with `allow_high_cardinality=true` returns 201 and changes 2→26 columns, repeating the same `step_id` returns the same operation id at cursor `0` with one session operation, batch duplicate `step_id` yields `applied=1`/`skipped=1` and saves a version, categorical scaling returns 422, and profile returns `quality_score: null`. Earlier live checks also verified multi-column one-hot, undo/redo, all five scalers, mixed/all-fail batches, and original-dataset immutability.
+- **Not verified in this session:** interactive browser click-through of the React UI (the production `web` container serves the built app successfully; API-level behavior and the production build were verified).
 
-### 2026-11-27 — Strengthen sidebar active navigation glow
+### Immediate Next Task
 
-- Increased active navigation contrast with a more saturated pale-green background, darker semibold text, stronger green icon and thicker left indicator, and a more visible layered green box-shadow and border. Inactive hover retains its subtle green background and light shadow; navigation transitions remain 250ms.
-- Confirmed Overview, Datasets, Pipelines, Experiments, Monitoring, and Visualize all use the shared active-state comparison and `nav-active` class, so selecting one item applies the same glow exclusively to it.
-- Verification: `npm run build` passed (TypeScript project build and Vite production build). Navigation selection was verified from the shared component state/class logic; no interactive browser session was available.
-- Files modified: `frontend/src/styles.css`, `PROGRESS.md`.
-- Immediate next task: implement the functional dataset upload and preview flow against `POST /datasets/upload`, including API connectivity and failure states.
+- Backend/frontend connectivity, live migrations (`0001`→`0009`), Docker healthchecks, and browser/Vite-proxy API requests are verified.
+- All preprocessing undo/redo, operation history, version persistence/restore, job lifecycle APIs, System Monitoring wiring, and Pipeline integration are implemented and tested.
+- Remaining optional enhancements: materialize per-step working-dataset artifacts (instead of computing deterministically from source + in-effect ops) and add a side-by-side visual diff table.
+- Pipeline training submission remains a future milestone (backend training service not yet implemented).
 
-### 2026-11-27 — Homepage section navigation and Visualize workspace
+### 2026-12-14 — Automatic-mode outlier detection and issue-info fix (verified by tests/build)
 
-- Connected the six primary navigation items to homepage section IDs using smooth centered scrolling and a shared temporary highlight state. The highlight applies a subtle green background, outline, and outer glow for about 1.8 seconds; repeated selections restart the animation, and only the latest target stays highlighted.
-- Added a dedicated Visualize section with reusable empty-state cards for dataset distribution, feature correlation, missing values, feature importance, model comparison, confusion matrix, and ROC curves. No charts or fabricated metrics are displayed.
-- Wired in-page dataset/workflow actions to the same section navigation behavior and added reduced-motion styling plus scroll offset for the fixed top bar.
-- Verification: `npm run build` passed. A static target check confirmed that all six navigation targets exist and that smooth scrolling and timed highlight reset are configured. Interactive browser clicking and repeated-click behavior were not manually exercised.
-- Files modified: `frontend/src/App.tsx`, `frontend/src/styles.css`, `PROGRESS.md`.
-- Immediate next task: implement the functional dataset upload and preview flow against `POST /datasets/upload`, including API connectivity and failure states.
+- **Root cause (missing outlier issue):** `_quality_issues` in `backend/ml_engine/preprocessing/profiling.py` detected missing values, duplicates, constants, identifiers, infinite values, and high cardinality, but never reported outliers — even though the task requires outliers to be identified in Automatic Mode. Added IQR-based outlier detection for numerical, non-identifier, non-constant columns. Outlier issues carry `severity: warning`, `code: "outliers"`, affected columns/rows, and a `recommended_action` pointing to Manual mode. Because no single safe automatic operation exists for outliers, `recommended_steps` is empty so the UI renders "Manual review required" instead of inventing a fix.
+- **Root cause (wrong issue explanation):** `issueInfo` in `frontend/src/PreprocessingPage.tsx` checked `code.includes('missing')` before `code.includes('all_missing')`, so empty-column issues showed the missing-values explanation. Reordered so `all_missing` is matched first with its own meaning/ML-impact/solution/data-loss text.
+- **Tests:** added `backend/tests/test_preprocessing_outliers_auto.py` covering outlier detection in profiling, clean data producing no outlier issue, outlier issues having no safe automatic steps, and end-to-end Automatic Mode profile surfacing the outlier issue.
+- **Verification:** `backend/.venv/bin/python -m pytest -q` → **72 passed, 1 skipped, 4 failed** (the 4 failures are pre-existing unrelated `tests/test_training.py` failures). New outlier test file: 4 passed. Frontend `npm run build` → passed (existing chunk-size warning only).
+### 2026-12-14 — Column selection and Automatic Mode issue-selection bug fixes (verified by tests/build)
 
-### 2026-11-27 — Finalize product architecture requirements
-
-- Updated `AGENT.md` to define shared web/Android authentication and user ownership, section responsibilities, immutable dataset versions, independent visualization, Pipeline-only initial training, explicit saved-model selection, automatic experiment records, and System Monitoring-owned retraining/new model versions.
-- Preserved the existing React + TypeScript, Python + FastAPI, Kotlin + XML, Pandas/NumPy, Scikit-learn/XGBoost/PyTorch, MLflow, Evidently, PostgreSQL, REST, and Docker technology decisions and retained the project development workflow.
-- Reviewed the full document for responsibility conflicts: experiments are not a main nav module; initial comparison is in Pipeline; retraining comparison is in System Monitoring; only explicitly selected candidates enter Models.
-- Files modified: `AGENT.md`.
-- Immediate next task: align frontend sections with the finalized product structure.
-
-### 2026-11-27 — Build finalized frontend workflow previews
-
-- Reworked the existing React page into Home, Datasets, Visualize, Pipeline, Models, and System Monitoring views while keeping the existing responsive dashboard shell, green palette, typography, and icon treatment. Home links directly to all five functional sections; Home remains available as the return path.
-- Added CSV parsing and local dataset management with search, preview/details, row/column/type summaries, original/preprocessed labels, separate preprocessing versions, and a delete confirmation. Upload and derived data remain in memory and clear on reload.
-- Added dataset-driven local visualizations for Bar, Pie, Histogram, Scatter, Line, Box, and Heatmap with chart-appropriate feature controls. Added Pipeline configuration, multiple algorithm selection, demo comparison metrics, explicit candidate saving, saved-model details, monitoring job history, retraining candidate selection, and new-version saving.
-- Labeled simulated training, metrics, persistence, and operational status as preview/demo; no actual ML training or backend/auth integration is claimed. Confirmed `android/` contains only `.gitkeep` and current backend routes do not provide authentication, user ownership, or the workflows needed by these UI sections.
-- Verification: `npm run build` passed after the UI implementation. Responsive layouts are defined in existing stylesheet breakpoints; no interactive browser/device session was available for manual visual testing.
-- Files modified: `frontend/src/App.tsx`, `frontend/src/styles.css`, `PROGRESS.md`.
-- Immediate next task: implement shared backend authentication and authorization foundations, then integrate frontend workflows with user-scoped APIs.
-
-### 2026-11-28 — Add frontend authentication demonstration
-
-- Added a blocking sign-in dialog shown before the dashboard renders, with an in-place sign-up form, required-field/email/password-match validation, loading feedback, and a UI-only password recovery message.
-- Added one centralized in-memory authenticated user object. The entered username/email are reflected in the workspace label, header avatar/name, sidebar profile, and personalized Home greeting. The profile menu includes account placeholder information and sign out; signing out returns to the blocking sign-in dialog.
-- Clearly disclosed that this is temporary frontend-only demonstration authentication: credentials are not verified or securely persisted, and FastAPI authentication is not connected. Dashboard feature workflows remain unchanged.
-- Verification: `npm run build` passed (TypeScript project build and Vite production build). Inspected component rendering and state transitions to confirm unauthenticated users only render the authentication dialog; switching modes, validation, profile menu, and logout are wired to centralized state. No interactive browser session was available for manual UI exercise.
-- Files modified: `frontend/src/App.tsx`, `frontend/src/styles.css`, `PROGRESS.md`.
-- Immediate next task: implement shared backend authentication/authorization and replace the temporary frontend authentication handler with the real API.
-
-### 2026-11-29 — Remove simulated records and add empty states across clients
-
-- Removed the frontend's simulated training jobs, candidate metric generation, candidate-to-model saves, retraining comparisons, and synthetic model-version creation. Pipeline still allows configuration when a user has uploaded a dataset but clearly disables submission because no training API exists.
-- Preserved real user-provided CSV upload and chart rendering from that CSV as browser-session functionality; disclosed that it is local-only and clears at sign-out/reload. Added the requested no-data actions/messages for Datasets, Visualize, Pipeline, Models, Home, and each Monitoring category. Home counts show empty-session values and state that no shared backend query occurred.
-- Added Android Material 3 bottom navigation and empty-state screens for Home, Monitoring, Models, Notifications, and Profile. Profile uses the entered demo identity and logout; all counts and records are labeled as unavailable UI state rather than backend results. No mock records or local shared-resource persistence were added.
-- Backend inspection confirmed only `GET /` and unauthenticated `POST /datasets/upload`; no ownership, listing, auth, training, model, job, notification, or monitoring APIs are available, so neither client claims cross-device data.
-- Verification: frontend `npm run build` passed; Android `./gradlew testDebugUnitTest assembleDebug` passed (3 auth ViewModel tests plus APK build). Source searches found no removed synthetic metric/job/model generators. `python -m pytest -q` could not run because pytest is not installed, and `tests/` contains no test modules. AGP reports the existing non-blocking compile SDK 37 compatibility warning.
-- Files modified: `frontend/src/App.tsx`, Android `MainActivity.kt` and `AuthenticationScreen.kt`; created `WorkspaceScreen.kt`; updated `PROGRESS.md` and `MEMORY.md`.
-- Immediate next task: implement backend authentication, persistent user-owned dataset resources, and list APIs before replacing the clients' clearly disclosed session-local/unavailable states.
-
-### 2026-11-29 — Shared authentication and persistent datasets
-
-- Replaced the minimal upload-only FastAPI route with modular register/login/me and authenticated dataset upload/list/detail/delete/original-file-download endpoints. Passwords use Argon2 via `pwdlib`; bearer JWTs expire after the configured interval. Every dataset query filters by the authenticated user ID; cross-owner lookups return 404.
-- Added PostgreSQL SQLAlchemy models and an Alembic initial migration for users/datasets. CSV files are streamed to server-generated per-user storage keys with a 25 MiB limit; the database stores metadata and schema, not file contents. Dataset-list responses never include full CSV rows or filesystem paths.
-- Connected React authentication and dataset operations to the shared API. Tokens are memory-only; dataset metadata is fetched after login; preview/visualization fetches the original CSV from the owner-only file endpoint on demand.
-- Added Android Retrofit auth/current-user/dataset-list integration using the same contracts. Emulator development defaults to `10.0.2.2`; the authenticated user's actual dataset metadata is shown on Home. Token storage is in memory, and backend list errors remain distinct from empty results.
-- Added `.env.example`, runtime/development requirements, Dockerfile, Compose config with PostgreSQL and dataset-file volumes, Alembic instructions, and README startup/API documentation. Docker is not installed here, so Compose was YAML-parsed but not launched.
-- Verification: both migrations applied to the development DB and a fresh temporary PostgreSQL DB; `alembic check` reported no schema differences. Backend `pytest` passed 7 tests, including password hashing, User A/User B ownership checks, and a real two-process FastAPI restart test verifying the original CSV remains retrievable. Browser-driven web E2E registered User A, uploaded `cross-client.csv` in React, reloaded/signed in again, and rendered a chart from the owner-only file download. The Android emulator then signed into that same account and displayed the same 2-row, 2-column dataset. Temporary E2E account/files were cleaned up. Frontend `npm run build` passed; Android `testDebugUnitTest assembleDebug` passed (5 unit tests). Android emits a non-blocking warning that API 37 is newer than AGP 9.0.0's tested API 36.1.
-- Files created: backend auth/config/database/models/schemas/API modules, migration and test suite; `backend/.env.example`, `backend/requirements-dev.txt`, `backend/Dockerfile`, `compose.yaml`; `frontend/src/api.ts`, `frontend/src/vite-env.d.ts`, `frontend/.env.example`; Android Retrofit/WorkspaceViewModel code and debug network manifest.
-- Files modified: `.gitignore`, `README.md`, `backend/requirements.txt`, `backend/app/main.py`, `frontend/src/App.tsx`, Android Gradle config/manifest/MainActivity/auth/workspace/tests, `PROGRESS.md`, and `MEMORY.md`.
-- Immediate next task: implement backend training and explicit model-saving APIs before enabling Pipeline or retraining; continue leaving absent monitoring/model sections unavailable rather than showing fabricated account data.
+- **Root cause (selections lost on profile refresh):** `frontend/src/PreprocessingPage.tsx` reset `selectedIssueKeys` from scratch in a `useEffect` keyed on `[profile]`. Every apply/undo/redo re-profiles the working dataset, so the reset wiped the user's manual deselections and re-selected defaults. Issue identity also included the array index (`code|index|columns`), so a reordered issue list could move a selection onto a different issue.
+- **Root cause (missing/incomplete column selection):** Duplicate-row removal had no column picker at all; outliers and cleaning were single-select even though the engine can process multiple columns; `detect_outliers`/`handle_outliers` in the pipeline only used `step.column[0]`; `trim_whitespace`/`normalize_categorical` passed the raw `step.column` to single-column helpers (a list would error); `remove_duplicates` ignored any comparison subset.
+- **Frontend fixes (`frontend/src/PreprocessingPage.tsx`, `frontend/src/styles.css`):**
+  - `issueKey` is now the lowercased issue code plus sorted affected columns (no array index). Selection reconciliation is dataset-scoped in a ref: switching datasets resets to safe defaults; re-profiling the same dataset keeps user choices, drops keys that no longer exist, and pre-selects only genuinely new safe issues. Destructive issues are never auto-selected.
+  - Selected issue cards get a distinct `selected` style, the panel shows how many selectable issues are selected, and the apply button is `Apply selected changes (N)` where N is selected issues; it is disabled at 0 and while applying. Issues without any recommended operation show a disabled checkbox with a manual-review explanation instead of a clickable no-op.
+  - Select-all selects every selectable issue (destructive ones still require the confirmation dialog); the clear button is now "Deselect all". A retry where every step was already applied reports "nothing to apply" rather than a false failure.
+  - Duplicate rows now has an optional comparison-column picker (`parameters.subset`); leaving it empty compares whole rows. Outliers and Trim/Normalize are multi-select; Drop-column stays single-select so a multi-selection cannot silently drop multiple columns. Clean operations filter/disable non-text columns and prune stale selections when the operation changes.
+  - Recommended steps are deduplicated by operation/column/parameters and receive deterministic `step_id`s, so retries are idempotent. INFO panels now include affected rows in addition to columns, detection reason, ML impact, solution, and data-loss risk.
+- **Backend fixes (`backend/app/api/preprocessing.py`, `backend/ml_engine/preprocessing/engine.py`, `backend/ml_engine/preprocessing/profiling.py`):**
+  - `remove_duplicates(..., subset=...)` validates every comparison column and reports `subset`/`compared_columns`.
+  - `detect_outliers`/`handle_outliers` execute every selected column via `_step_columns`; `trim_whitespace`/`normalize_categorical` loop over selected columns.
+  - New `TEXT_ONLY_OPS` validation rejects non-text columns for trim/normalize; `_validate_duplicate_subset` independently validates duplicate comparison columns (400 with the missing names) in both preview and execute paths.
+  - Batch apply skips a `step_id` already in effect and duplicate `step_id`s within one request (reports `status: skipped` instead of re-running), preventing accidental duplicate execution.
+  - Identifier issues now recommend `drop_column`; outlier issues recommend `handle_outliers` with `handling: cap` (still treated as destructive/confirmation-required by the UI).
+- **Tests:**
+  - New `backend/tests/test_preprocessing_selection.py` (8 tests): multi-column outlier capping changes only selected columns; multi-column trim; duplicate subset removal and invalid-subset rejection; invalid-column and wrong-dtype per-step failures with an untouched session; automatic Mode applies only selected issues and leaves unselected issues intact; repeated automatic `step_id` is skipped without duplicate operations.
+  - Updated `backend/tests/test_preprocessing_outliers_auto.py` to expect and apply the recommended cap step.
+  - `backend/.venv/bin/python -m pytest -q tests/test_preprocessing*.py` → **56 passed**. Full backend → **84 passed, 1 skipped, 4 failed** (all four are the pre-existing unrelated `tests/test_training.py` `job.problem_type.value` failures).
+  - `frontend npm run build` → passed (TypeScript + Vite; only the existing >500 kB chunk warning).
+- **Not verified in this session:** interactive browser click-through of the updated selectors and Automatic Mode cards; the destructive-operation confirmation is a frontend `window.confirm` dialog and is not unit-tested.

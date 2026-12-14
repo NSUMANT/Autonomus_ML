@@ -1,10 +1,29 @@
-There are two ways to run it. Since your local Postgres is already running but does not have the autonomous_ml role, Docker is the quickest path.
-Option 1 — Docker Compose (recommended, no .env changes needed)
-cd /Users/nsumant/AutonomusMl
+# Run all containers (Postgres + backend API + web client)
+# Run these from the repository root: /Users/nsumant/AutonomusMl
+
+# First time only: create the env file Docker Compose reads
+cp backend/.env.example backend/.env
+# Then edit backend/.env and set a private JWT_SECRET_KEY (32+ chars) and POSTGRES_PASSWORD
+
+# Build and start everything in the background
+docker compose --env-file backend/.env up --build -d
+
+# Open the apps
+#   Web client: http://localhost:5173
+#   API docs:   http://localhost:8000/docs
+
+# Check status and follow logs
+docker compose ps
+docker compose logs -f api
+
+# Stop everything (keeps database + uploaded files)
+docker compose down
+
+# Stop everything AND delete the database and uploaded files
+docker compose down -v
+
+# Rebuild after code changes
+docker compose --env-file backend/.env up --build -d
+
+# Run in the foreground instead (Ctrl+C to stop)
 docker compose --env-file backend/.env up --build
-Then open:
-- Web app: http://localhost:5173
-- API docs: http://localhost:8000/docs
-Stop it with Ctrl+C, or:
-docker compose --env-file backend/.env down
-Add -v to down if you also want to delete the database/uploads volumes.  api will be running right i execute that command

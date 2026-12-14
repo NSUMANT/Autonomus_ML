@@ -19,7 +19,7 @@ venv/
 *.pth
 
 # Data
-data/
+/data/
 datasets/
 backend/data/
 backend/.env

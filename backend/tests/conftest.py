@@ -12,6 +12,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api.dependencies import get_db
+from app.core import database
 from app.core.database import Base
 from app.main import app
 from app import models  # noqa: F401
@@ -28,6 +29,9 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     TestingSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     Base.metadata.create_all(engine)
     monkeypatch.setattr(settings, "upload_dir", tmp_path / "uploads")
+    # Background training tasks open their own session; point that factory at
+    # the same in-memory database used by the request dependency override.
+    monkeypatch.setattr(database, "SessionLocal", TestingSession)
 
     def override_get_db():
         db = TestingSession()

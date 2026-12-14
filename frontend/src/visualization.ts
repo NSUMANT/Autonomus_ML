@@ -214,8 +214,9 @@ export function buildVisualizationRequest(
   datasetId: string,
   chartType: VisualizationChartType,
   config: ChartConfig,
+  versionId?: string | null,
 ): VisualizationRequest {
-  const base: VisualizationRequest = { dataset_id: datasetId, chart_type: chartType }
+  const base: VisualizationRequest = { dataset_id: datasetId, version_id: versionId || null, chart_type: chartType }
   if (chartType === 'bar' || chartType === 'pie') {
     return {
       ...base,

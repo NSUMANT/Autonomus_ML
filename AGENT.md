@@ -302,4 +302,3 @@ After completing a task:
 Never claim a feature is implemented unless it has been verified.
 
 Use each documentation file for its defined purpose: `AGENT.md` for project context, architecture, technology stack, conventions, and instructions; `PROGRESS.md` for implementation status, bugs, milestones, dated development history, changed-file records, and the immediate next task; and `MEMORY.md` for accumulated technical knowledge and discoveries.
-₹
