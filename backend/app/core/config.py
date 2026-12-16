@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     upload_dir: Path = Path("./data/uploads")
     max_upload_size_bytes: int = 25 * 1024 * 1024
     cors_origins_raw: str = "http://localhost:5173,http://127.0.0.1:5173"
+    mlflow_tracking_uri: str | None = None
+    mlflow_experiment_prefix: str = "autonomous-ml"
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

@@ -648,6 +648,16 @@ class TrainingJobCreate(BaseModel):
     random_state: int = Field(default=42, ge=0)
 
 
+class RetrainingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    algorithms: list[str] = Field(min_length=1)
+    test_size: float | None = Field(default=None, ge=0.1, le=0.5)
+    random_state: int | None = Field(default=None, ge=0)
+    preprocessing_enabled: bool | None = None
+    preprocessing_config: dict[str, Any] | None = None
+
+
 class TrainingExperimentRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -660,6 +670,9 @@ class TrainingExperimentRead(BaseModel):
     error_message: str | None = None
     model_artifact_path: str | None = None
     preprocessing_artifact_path: str | None = None
+    mlflow_run_id: str | None = None
+    mlflow_experiment_id: str | None = None
+    execution_seconds: float | None = None
     created_at: datetime
     completed_at: datetime | None = None
 
@@ -668,6 +681,8 @@ class TrainingJobRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    job_type: str = "initial"
+    source_model_id: UUID | None = None
     dataset_id: UUID
     source_version_id: UUID | None = None
     target_column: str | None = None
@@ -680,6 +695,10 @@ class TrainingJobRead(BaseModel):
     created_at: datetime
     started_at: datetime | None = None
     completed_at: datetime | None = None
+    progress_percentage: int = 0
+    current_algorithm: str | None = None
+    execution_logs: list[dict[str, Any]] = Field(default_factory=list)
+    elapsed_seconds: float | None = None
     experiments: list[TrainingExperimentRead] = Field(default_factory=list)
 
 

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { ApiError, type ApiUser, type DatasetRecord, type PreprocessedDatasetRecord, type PreprocessingJobRecord, cancelPreprocessingJob, deleteDataset as deleteDatasetApi, downloadDatasetFile, downloadPreprocessedVersionFile, getCurrentUser, getDatasets, getPreprocessingJobs, getPreprocessedVersions, loginUser, registerUser, retryPreprocessingJob, uploadDataset as uploadDatasetApi } from './api'
+import { useEffect, useRef, useState } from 'react'
+import { ApiError, type ApiUser, type DatasetRecord, type PreprocessedDatasetRecord, type PreprocessingJobRecord, type TrainingJob, type SavedModel, type ModelPredictionSchema, type DriftReport, type OperationalEvent, cancelPreprocessingJob, cancelTrainingJob, clearMonitoringActivity, clearMonitoringJobHistory, clearMonitoringNotification, clearMonitoringNotifications, compareTrainingJob, createDriftAssessment, createTrainingJob, deleteDataset as deleteDatasetApi, downloadDatasetFile, downloadPreprocessedVersionFile, getCandidateMlflowDetails, getCurrentUser, getDatasets, getDriftReports, getModelPredictionSchema, getMonitoringEvents, getMonitoringJobs, getMonitoringNotifications, getPreprocessingJobs, getPreprocessedVersions, getSavedModels, getTrainingAlgorithms, getTrainingJobs, loginUser, markMonitoringNotificationRead, predictWithModel, registerUser, retrainSavedModel, retryPreprocessingJob, saveTrainingCandidate, uploadDataset as uploadDatasetApi } from './api'
 import { VisualizationPage } from './VisualizationPage'
 import PreprocessingPage from './PreprocessingPage'
 
@@ -103,6 +103,11 @@ function mapDataset(record: DatasetRecord, rows: string[][] | null = null): Data
 
 function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+}
+
+function displayClassLabel(value: unknown): string {
+  if (typeof value !== 'string') return String(value)
+  return value.length ? value[0].toLocaleUpperCase() + value.slice(1) : value
 }
 
 function Heading({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: React.ReactNode }) {
@@ -239,124 +244,363 @@ function DeleteDialog({ dataset, onCancel, onConfirm }: { dataset: Dataset; onCa
   return <div className="modal-backdrop"><section className="modal-card confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-title"><span className="confirm-icon"><Icon name="trash"/></span><h2 id="delete-title">Delete {dataset.name}?</h2><p>This permanently deletes your stored original CSV and its metadata from the backend.</p><div className="modal-actions"><button className="secondary-button" onClick={onCancel}>Cancel</button><button className="danger-button" onClick={onConfirm}>Delete dataset</button></div></section></div>
 }
 
-function PipelinePage({ datasets, datasetState, datasetError, versions, onRetry, onNavigate }: { datasets: Dataset[]; datasetState: 'loading' | 'ready' | 'error'; datasetError: string | null; versions: PreprocessedDatasetRecord[]; onRetry: () => void; onNavigate: (page: Page) => void }) {
+function PipelinePage({ datasets, datasetState, datasetError, versions, onRetry, onNavigate, token, onSessionExpired }: { datasets: Dataset[]; datasetState: 'loading' | 'ready' | 'error'; datasetError: string | null; versions: PreprocessedDatasetRecord[]; onRetry: () => void; onNavigate: (page: Page) => void; token: string; onSessionExpired: (reason: unknown) => void }) {
   const [datasetId, setDatasetId] = useState('')
   const [preprocessing, setPreprocessing] = useState(true)
   const [problem, setProblem] = useState<'Classification' | 'Regression'>('Classification')
   const [algorithms, setAlgorithms] = useState<string[]>([])
   const [impute, setImpute] = useState(true)
   const [removeDuplicates, setRemoveDuplicates] = useState(false)
-  const versionOptions = (versions ?? []).map((v) => ({ id: v.id, name: `${v.name} (processed v${v.version_number ?? '?'})`, type: 'version' as const, rows: v.row_count, cols: v.column_count }))
+  const [target, setTarget] = useState('')
+  const [job, setJob] = useState<TrainingJob | null>(null)
+  const [trainingError, setTrainingError] = useState('')
+  const [trackingDetails, setTrackingDetails] = useState<Record<string, Record<string, unknown>>>({})
+  const [busy, setBusy] = useState(false)
+  const [testSize, setTestSize] = useState(0.2)
+  const [randomState, setRandomState] = useState(42)
+  const [historyLoaded, setHistoryLoaded] = useState(false)
+  const [restoredVersions, setRestoredVersions] = useState<PreprocessedDatasetRecord[]>([])
+  const restored = useRef(false)
+  const visibleVersions = versions.length ? versions : restoredVersions
+  const versionOptions = visibleVersions.map((v) => ({ id: v.id, sourceId: v.source_dataset_id, name: `${v.name} (processed v${v.version_number ?? '?'})`, type: 'version' as const, rows: v.row_count, cols: v.column_count, headers: v.columns.map((column) => column.name) }))
   const availableDatasets = datasets.map((d) => ({ id: d.id, name: d.name, type: 'original' as const, rows: d.rowCount, cols: d.columnCount }))
   const allOptions = [...availableDatasets, ...versionOptions]
   const selectedOption = allOptions.find((item) => item.id === datasetId)
   const availableAlgorithms = problem === 'Classification' ? classificationAlgorithms : regressionAlgorithms
   const toggleAlgorithm = (algorithm: string) => setAlgorithms((current) => current.includes(algorithm) ? current.filter((value) => value !== algorithm) : [...current, algorithm])
-  if (datasetState === 'loading') return <><Heading eyebrow="INITIAL TRAINING" title="Pipeline" description="Loading your account datasets."/><div className="upload-loading" role="status">Loading your datasets…</div></>
+  useEffect(() => {
+    if (datasetState !== 'ready' || restored.current) return
+    restored.current = true
+    void getTrainingJobs(token).then(async (response) => {
+      const latest = [...response.items].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0]
+      if (!latest) return
+      setJob(latest); setDatasetId(latest.source_version_id ?? latest.dataset_id)
+      setTarget(latest.target_column ?? ''); setProblem(latest.problem_type === 'regression' ? 'Regression' : 'Classification')
+      setPreprocessing(latest.preprocessing_enabled); setImpute(Boolean(latest.preprocessing_config.impute_missing ?? true))
+      setRemoveDuplicates(Boolean(latest.preprocessing_config.remove_duplicates ?? false)); setAlgorithms(latest.algorithms)
+      setTestSize(Number(latest.experiments[0]?.parameters.test_size ?? 0.2)); setRandomState(Number(latest.experiments[0]?.parameters.random_state ?? 42))
+      if (latest.source_version_id && !versions.some((v) => v.id === latest.source_version_id)) {
+        try { const versionList = await getPreprocessedVersions(token, latest.dataset_id); setRestoredVersions(versionList.items) }
+        catch (e) { setTrainingError(e instanceof Error ? e.message : 'Could not restore processed dataset version') }
+      }
+    }).catch((e) => { setTrainingError(e instanceof Error ? e.message : 'Could not load training history'); if (e instanceof ApiError && e.status === 401) onSessionExpired(e) }).finally(() => setHistoryLoaded(true))
+  }, [datasetState, token, versions, onSessionExpired])
+  useEffect(() => { if (!job || ['completed','partially_completed','failed','cancelled'].includes(job.status)) return; const timer = window.setInterval(() => { void getTrainingJobs(token).then((r) => { const current = r.items.find((item) => item.id === job.id); if (current) setJob(current) }).catch((e) => { if (e instanceof ApiError && e.status === 401) onSessionExpired(e) }) }, 1500); return () => window.clearInterval(timer) }, [job, token, onSessionExpired])
+  async function startTraining() { if (!datasetId || !target || !algorithms.length) return; setBusy(true); setTrainingError(''); try { const created = await createTrainingJob(token, { dataset_id: selectedOption?.type === 'version' ? selectedOption.sourceId : datasetId, ...(selectedOption?.type === 'version' ? {version_id: datasetId} : {}), target_column: target, problem_type: problem.toLowerCase() as 'classification'|'regression', preprocessing_enabled: preprocessing, preprocessing_config: {impute_missing: impute, remove_duplicates: removeDuplicates}, algorithms, test_size: testSize, random_state: randomState }); setJob(created) } catch (e) { if (e instanceof ApiError && e.status === 401) onSessionExpired(e); else setTrainingError(e instanceof Error ? e.message : 'Could not start training') } finally { setBusy(false) } }
+  if (datasetState === 'loading' || (datasetState === 'ready' && !historyLoaded)) return <><Heading eyebrow="INITIAL TRAINING" title="Pipeline" description="Restoring your training workspace."/><div className="upload-loading" role="status">Loading datasets and training history…</div></>
   if (datasetState === 'error') return <><Heading eyebrow="INITIAL TRAINING" title="Pipeline" description="Could not load the datasets required for initial training."/><div className="inline-alert" role="alert">{datasetError ?? 'Could not load datasets.'} <button className="text-action" onClick={onRetry}>Retry</button></div></>
   if (!availableDatasets.length) return <>
     <Heading eyebrow="INITIAL TRAINING" title="Pipeline" description="Configure an initial training workflow after uploading a dataset." />
     <section className="workspace-panel"><EmptyState icon="database" title="A dataset is required" text="Upload a dataset before configuring an initial training run." action={<button className="primary-button" onClick={() => onNavigate('Datasets')}>Go to Datasets <Icon name="arrow" size={14}/></button>}/></section>
   </>
   return <>
-    <Heading eyebrow="INITIAL TRAINING" title="Pipeline" description="Configure an initial training workflow. Training is unavailable until a backend training service is implemented." action={<span className="demo-badge">TRAINING UNAVAILABLE</span>} />
+    <Heading eyebrow="INITIAL TRAINING" title="Pipeline" description="Configure and compare real model candidates." />
     <div className="pipeline-flow"><section className="workspace-panel pipeline-step"><div className="step-heading"><span>01</span><div><h2>Select dataset</h2><p>Choose an original dataset or a previously saved processed version.</p></div></div><label className="form-field">Training dataset<select value={datasetId} onChange={(event) => setDatasetId(event.target.value)}><option value="">Select a dataset or version</option>{allOptions.map((item) => <option key={item.id} value={item.id}>{item.name} <span style={{ opacity: 0.6 }}>· {item.rows} rows · {item.cols} cols</span></option>)}</select></label>{selectedOption && <p className="muted-note">{selectedOption.type === 'version' ? 'Using a processed version; original source data remains unchanged.' : 'Using the original uploaded dataset.'}</p>}</section>
       <section className="workspace-panel pipeline-step"><div className="step-heading"><span>02</span><div><h2>Preprocessing</h2><p>Original data stays unchanged; preprocessing creates a separate dataset version.</p></div></div><div className="choice-row"><label className={`choice-card ${preprocessing ? 'selected' : ''}`}><input type="radio" checked={preprocessing} onChange={() => setPreprocessing(true)}/><span><strong>Yes, include preprocessing</strong><small>Fit transformations on training data only.</small></span></label><label className={`choice-card ${!preprocessing ? 'selected' : ''}`}><input type="radio" checked={!preprocessing} onChange={() => setPreprocessing(false)}/><span><strong>No, use the original dataset</strong><small>Only validation and safe preparation.</small></span></label></div>{preprocessing && <div className="preprocessing-options"><label><input type="checkbox" checked={impute} onChange={(event) => setImpute(event.target.checked)}/> Fill missing values</label><label><input type="checkbox" checked={removeDuplicates} onChange={(event) => setRemoveDuplicates(event.target.checked)}/> Remove duplicate rows</label></div>}</section>
       <section className="workspace-panel pipeline-step"><div className="step-heading"><span>03</span><div><h2>Problem type</h2><p>Select the task for this training run.</p></div></div><div className="choice-row"><label className={`choice-card ${problem === 'Classification' ? 'selected' : ''}`}><input type="radio" checked={problem === 'Classification'} onChange={() => { setProblem('Classification'); setAlgorithms([]) }}/><span><strong>Classification</strong><small>Predict a category or class.</small></span></label><label className={`choice-card ${problem === 'Regression' ? 'selected' : ''}`}><input type="radio" checked={problem === 'Regression'} onChange={() => { setProblem('Regression'); setAlgorithms([]) }}/><span><strong>Regression</strong><small>Predict a numerical value.</small></span></label></div></section>
-      <section className="workspace-panel pipeline-step"><div className="step-heading"><span>04</span><div><h2>Select algorithms</h2><p>Choose one or more {problem.toLowerCase()} candidates.</p></div></div><div className="algorithm-grid">{availableAlgorithms.map((algorithm) => <label className={`algorithm-option ${algorithms.includes(algorithm) ? 'selected' : ''}`} key={algorithm}><input type="checkbox" checked={algorithms.includes(algorithm)} onChange={() => toggleAlgorithm(algorithm)}/><span><Icon name={algorithms.includes(algorithm) ? 'check' : 'beaker'} size={16}/>{algorithm}</span></label>)}</div></section>
-       <section className="workspace-panel pipeline-step start-step"><div className="step-heading"><span>05</span><div><h2>Review configuration</h2><p>{selectedOption ? `${selectedOption.name} · ${preprocessing ? 'Preprocessing enabled' : 'Original data'} · ${algorithms.length} algorithms selected` : 'Select a dataset and algorithms to review.'}</p></div></div><button className="primary-button" disabled><Icon name="workflow" size={16}/> Training unavailable</button><p className="config-note">Configuration is not submitted. The shared backend does not yet provide a training API, so no jobs, experiments, metrics, or models can be created.</p></section>
+      <section className="workspace-panel pipeline-step"><div className="step-heading"><span>04</span><div><h2>Target column</h2><p>Choose the value to predict.</p></div></div><label className="form-field">Target<select value={target} onChange={(event) => setTarget(event.target.value)}><option value="">Select target</option>{(selectedOption?.type === 'version' ? selectedOption.headers : datasets.find((d) => d.id === datasetId)?.headers ?? []).map((h) => <option key={h}>{h}</option>)}</select></label></section>
+      <section className="workspace-panel pipeline-step"><div className="step-heading"><span>05</span><div><h2>Select algorithms</h2><p>Choose one or more {problem.toLowerCase()} candidates.</p></div></div><div className="algorithm-grid">{availableAlgorithms.map((algorithm) => <label className={`algorithm-option ${algorithms.includes(algorithm) ? 'selected' : ''}`} key={algorithm}><input type="checkbox" checked={algorithms.includes(algorithm)} onChange={() => toggleAlgorithm(algorithm)}/><span><Icon name={algorithms.includes(algorithm) ? 'check' : 'beaker'} size={16}/>{algorithm}</span></label>)}</div></section>
+       <section className="workspace-panel pipeline-step start-step"><div className="step-heading"><span>06</span><div><h2>Training options & review</h2><p>{selectedOption ? `${selectedOption.name} · Target: ${target || 'not selected'} · ${preprocessing ? 'Preprocessing enabled' : 'Original data'} · ${algorithms.length} algorithms selected` : 'Select a dataset and algorithms to review.'}</p></div></div><div className="training-options"><label className="form-field">Test size<input type="number" min="0.1" max="0.5" step="0.05" value={testSize} onChange={(event) => setTestSize(Number(event.target.value))}/><small>Fraction reserved for evaluation (0.1–0.5).</small></label><label className="form-field">Random state<input type="number" min="0" step="1" value={randomState} onChange={(event) => setRandomState(Number(event.target.value))}/><small>Use the same seed to reproduce the split.</small></label></div><button className="primary-button" disabled={busy || !datasetId || !target || !algorithms.length || testSize < 0.1 || testSize > 0.5 || randomState < 0} onClick={() => void startTraining()}><Icon name="workflow" size={16}/>{busy ? 'Starting…' : 'Start training'}</button>{trainingError && <p className="inline-alert" role="alert">{trainingError}</p>}</section>
+       {job && <section className="workspace-panel pipeline-step"><h2>Training run · {job.status.replaceAll('_', ' ')}</h2><p>{job.error_message ?? `Job ${job.id} · ${job.elapsed_seconds ?? 0}s elapsed${job.current_algorithm ? ` · Running ${job.current_algorithm}` : ''}`}</p><progress max="100" value={job.progress_percentage}>{job.progress_percentage}%</progress><span>{job.progress_percentage}%</span>{['pending','running'].includes(job.status) && <button className="text-action" onClick={() => void cancelTrainingJob(token, job.id).then(setJob).catch((e) => setTrainingError(e.message))}>Cancel training</button>}<div className="table-scroll"><table><thead><tr><th>Candidate</th><th>Status</th><th>Duration</th><th>Metrics</th><th>Action</th></tr></thead><tbody>{job.experiments.map((candidate) => <tr key={candidate.id}><td>{candidate.algorithm}{candidate.mlflow_run_id && <details><summary>MLflow run</summary><code>{candidate.mlflow_run_id}</code><button className="text-action" onClick={() => void getCandidateMlflowDetails(token, candidate.id).then((d) => setTrackingDetails((old) => ({...old, [candidate.id]: d}))).catch((e) => setTrainingError(e.message))}>Load parameters and artifacts</button>{trackingDetails[candidate.id] && <pre>{JSON.stringify(trackingDetails[candidate.id], null, 2)}</pre>}</details>}</td><td><strong>{candidate.status}</strong>{candidate.error_message && <small className="candidate-error">{candidate.error_message}</small>}</td><td>{candidate.execution_seconds != null ? `${candidate.execution_seconds.toFixed(2)}s` : '—'}</td><td><pre>{JSON.stringify(candidate.metrics, null, 1)}</pre>{Array.isArray(candidate.metrics.confusion_matrix) && <pre>Confusion matrix: {JSON.stringify(candidate.metrics.confusion_matrix)}</pre>}{Array.isArray(candidate.metrics.prediction_samples) && <pre>Actual / predicted: {JSON.stringify(candidate.metrics.prediction_samples.slice(0, 5))}</pre>}</td><td>{candidate.status === 'completed' && <button className="secondary-button" onClick={async () => { const name = window.prompt('Model name', candidate.algorithm); if (!name) return; try { await saveTrainingCandidate(token, candidate.id, name); window.alert('Model saved') } catch (e) { setTrainingError(e instanceof Error ? e.message : 'Could not save model') } }}>Save model</button>}</td></tr>)}</tbody></table></div><h3>Candidate comparison</h3><p>Recommended by {job.problem_type === 'classification' ? 'F1 score (higher is better)' : 'RMSE (lower is better)'}. Recommendations never save a model automatically.</p><ol>{[...job.experiments].filter((c) => c.status === 'completed').sort((a,b) => job.problem_type === 'classification' ? Number(b.metrics.f1 ?? -1) - Number(a.metrics.f1 ?? -1) : Number(a.metrics.rmse ?? Infinity) - Number(b.metrics.rmse ?? Infinity)).map((c) => <li key={c.id}>{c.algorithm}: {job.problem_type === 'classification' ? `F1 ${c.metrics.f1 ?? 'n/a'}` : `RMSE ${c.metrics.rmse ?? 'n/a'}`}</li>)}</ol></section>}
     </div>
   </>
 }
 
-function ModelsPage() {
+function ModelsPage({ token, onSessionExpired }: { token: string; onSessionExpired: (reason: unknown) => void }) {
+  const [models, setModels] = useState<SavedModel[]>([])
+  const [error, setError] = useState('')
+  const [schema, setSchema] = useState<ModelPredictionSchema | null>(null)
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [result, setResult] = useState<{ predictions: unknown[]; predicted_label?: unknown; predicted_encoded_value?: unknown; probabilities?: Record<string, number>[] | null; probability_pairs?: {class_label: unknown; probability: number}[][] | null; warnings: {row: number; feature: string; value: number; training_min: number | null; training_max: number | null; message: string}[]; version: number } | null>(null)
+  const [predicting, setPredicting] = useState(false)
+  const [schemaLoading, setSchemaLoading] = useState(false)
+  useEffect(() => { void getSavedModels(token).then((r) => setModels(r.items)).catch((e) => { setError(e instanceof Error ? e.message : 'Could not load models'); if (e instanceof ApiError && e.status === 401) onSessionExpired(e) }) }, [token, onSessionExpired])
+  async function openPrediction(model: SavedModel) {
+    setError(''); setResult(null); setValues({}); setSchemaLoading(true)
+    try { setSchema(await getModelPredictionSchema(token, model.id)) }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not load model features') }
+    finally { setSchemaLoading(false) }
+  }
+  async function submitPrediction() {
+    if (!schema) return
+    const missing = schema.features.filter((feature) => feature.required && (values[feature.name] ?? '').trim() === '')
+    if (missing.length) { setError(`Enter values for: ${missing.map((f) => f.name).join(', ')}`); return }
+    const row: Record<string, unknown> = {}
+    for (const feature of schema.features) {
+      const value = values[feature.name]
+      if (feature.type === 'number') {
+        const number = Number(value)
+        if (!Number.isFinite(number)) { setError(`${feature.name} must be a valid number`); return }
+        row[feature.name] = number
+      } else if (feature.type === 'boolean') row[feature.name] = value === 'true'
+      else row[feature.name] = value
+    }
+    setPredicting(true); setError('')
+    try { setResult(await predictWithModel(token, schema.model_id, [row])) }
+    catch (e) { setError(e instanceof Error ? e.message : 'Prediction failed') }
+    finally { setPredicting(false) }
+  }
   return <>
-    <Heading eyebrow="SAVED MODEL COLLECTION" title="Models" description="Only candidates explicitly saved after real training appear here." action={<span className="count-badge">Unavailable</span>} />
-    <section className="workspace-panel"><EmptyState icon="beaker" title="Model data unavailable" text="The backend does not yet provide saved-model APIs. No model records have been queried."/></section>
+    <Heading eyebrow="SAVED MODEL COLLECTION" title="Models" description="Candidates you explicitly saved from training runs." action={<span className="count-badge">{models.length} models</span>} />
+    {error && <div className="inline-alert" role="alert">{error}</div>}
+    {!models.length ? <section className="workspace-panel"><EmptyState icon="beaker" title="No saved models yet" text="Save a completed training candidate from Pipeline to add it here."/></section> : <section className="model-grid">{models.map((model) => <article className="workspace-panel" key={model.id}><h2>{model.name}</h2><p>{model.problem_type} · Dataset {model.source_dataset_id}</p>{model.versions.map((version) => <details key={version.id}><summary>v{version.version_number} · {version.algorithm}</summary><p>Created {formatDate(version.created_at)}</p><pre>{JSON.stringify(version.metrics, null, 2)}</pre></details>)}<button className="secondary-button" onClick={() => void openPrediction(model)}>Run prediction</button></article>)}</section>}
+    {(schemaLoading || schema) && <div className="prediction-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSchema(null) }}><section className="prediction-panel workspace-panel" role="dialog" aria-modal="true" aria-labelledby="prediction-title"><button className="prediction-close text-action" onClick={() => setSchema(null)}>Close</button>{schemaLoading ? <p role="status">Loading model feature schema…</p> : schema && <><div className="eyebrow">MODEL INFERENCE</div><h2 id="prediction-title">Run prediction</h2><div className="prediction-model-meta"><strong>{schema.model_name}</strong><span>{schema.algorithm} · v{schema.version} · {schema.problem_type}</span><span>Dataset: {schema.dataset_name}</span></div><form onSubmit={(event) => { event.preventDefault(); void submitPrediction() }}><div className="prediction-fields">{schema.features.map((feature) => <label className="form-field" key={feature.name}>{feature.name}{feature.type === 'categorical' && feature.categories.length > 0 ? <><select required={feature.required && !feature.allow_custom} value={values[feature.name] ?? ''} onChange={(event) => setValues((old) => ({...old, [feature.name]: event.target.value}))}><option value="">Select {feature.name}</option>{feature.categories.map((choice) => <option key={choice} value={choice}>{choice}</option>)}</select>{feature.allow_custom && <input aria-label={`Custom ${feature.name}`} placeholder="Or enter another category" value={values[feature.name] && !feature.categories.includes(values[feature.name]) ? values[feature.name] : ''} onChange={(event) => setValues((old) => ({...old, [feature.name]: event.target.value}))}/>}</> : feature.type === 'boolean' ? <select required={feature.required} value={values[feature.name] ?? ''} onChange={(event) => setValues((old) => ({...old, [feature.name]: event.target.value}))}><option value="">Choose…</option><option value="true">True</option><option value="false">False</option></select> : <input required={feature.required} type={feature.type === 'number' ? 'number' : 'text'} step={feature.type === 'number' ? 'any' : undefined} value={values[feature.name] ?? ''} onChange={(event) => setValues((old) => ({...old, [feature.name]: event.target.value}))}/>}</label>)}</div>{error && <div className="inline-alert" role="alert">{error}</div>}<div className="prediction-actions"><button type="button" className="secondary-button" disabled={predicting} onClick={() => { setValues({}); setResult(null); setError('') }}>Clear inputs</button><button type="submit" className="primary-button" disabled={predicting || !schema.features.length}>{predicting ? 'Predicting…' : 'Run prediction'}</button></div></form>{result && <div className="prediction-result" role="status"><div className="eyebrow">PREDICTION RESULT</div><strong>Predicted {schema.target_column || (schema.problem_type === 'classification' ? 'class' : 'value')}: {schema.problem_type === 'classification' ? displayClassLabel(result.predicted_label ?? result.predictions[0]) : String(result.predictions[0])}</strong><span>{schema.algorithm} · {schema.model_name} v{result.version}</span>{(result.probability_pairs?.[0] || result.probabilities?.[0]) && <><div className="probability-list">{result.probability_pairs?.[0] ? result.probability_pairs[0].map(({class_label, probability}, index) => <span key={`${String(class_label)}-${index}`}>{displayClassLabel(class_label)}: {(probability * 100).toFixed(1)}%</span>) : Object.entries(result.probabilities![0]).map(([label, probability]) => <span key={label}>{displayClassLabel(label)}: {(probability * 100).toFixed(1)}%</span>)}</div><small>Probabilities are model confidence estimates, not guarantees of correctness.</small></>}{result.warnings.map((warning, index) => <div className="prediction-warning" key={`${warning.row}-${warning.feature}-${index}`} role="status">{warning.message}</div>)}</div>}</>}</section></div>}
   </>
 }
 
-function MonitoringPage({ token, onSessionExpired }: { token: string; onSessionExpired: (reason: unknown) => void }) {
-  const [jobs, setJobs] = useState<PreprocessingJobRecord[]>([])
-  const [jobsLoading, setJobsLoading] = useState(false)
-  const [jobsError, setJobsError] = useState('')
+function MonitoringPage({ token, onSessionExpired, onNavigate }: { token: string; onSessionExpired: (reason: unknown) => void; onNavigate: (page: Page) => void }) {
+  const [trainingJobs, setTrainingJobs] = useState<TrainingJob[]>([])
+  const [preprocessingJobs, setPreprocessingJobs] = useState<PreprocessingJobRecord[]>([])
+  const [models, setModels] = useState<SavedModel[]>([])
+  const [datasets, setDatasets] = useState<DatasetRecord[]>([])
+  const [events, setEvents] = useState<OperationalEvent[]>([])
+  const [notifications, setNotifications] = useState<OperationalEvent[]>([])
+  const [driftReports, setDriftReports] = useState<DriftReport[]>([])
+  const [algorithmsByType, setAlgorithmsByType] = useState<{classification: string[]; regression: string[]}>({classification: [], regression: []})
+  const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [actionSuccess, setActionSuccess] = useState('')
+  const [selectedModelId, setSelectedModelId] = useState('')
+  const [selectedAlgorithms, setSelectedAlgorithms] = useState<string[]>([])
+  const [retrainTestSize, setRetrainTestSize] = useState(0.2)
+  const [retrainRandomState, setRetrainRandomState] = useState(42)
+  const [retrainPreprocessing, setRetrainPreprocessing] = useState(false)
+  const [retraining, setRetraining] = useState(false)
+  const [driftModelId, setDriftModelId] = useState('')
+  const [driftDatasetId, setDriftDatasetId] = useState('')
+  const [assessingDrift, setAssessingDrift] = useState(false)
+  const [comparisons, setComparisons] = useState<Record<string, Awaited<ReturnType<typeof compareTrainingJob>>>>({})
+  const loadingRef = useRef(false)
+  const selectedModel = models.find((model) => model.id === selectedModelId)
+  const selectedProblem = selectedModel?.problem_type === 'regression' ? 'regression' : 'classification'
+  const retrainChoices = algorithmsByType[selectedProblem]
 
-  async function loadJobs() {
-    setJobsLoading(true); setJobsError('')
+  async function loadMonitoring(initial = false) {
+    if (loadingRef.current || !token) return
+    loadingRef.current = true
+    if (initial) setLoading(true)
+    setError('')
     try {
-      const result = await getPreprocessingJobs(token)
-      setJobs(result.items)
+      const [jobResult, prepResult, modelResult, datasetResult, eventResult, notificationResult, driftResult, algorithmResult] = await Promise.all([
+        getMonitoringJobs(token), getPreprocessingJobs(token), getSavedModels(token), getDatasets(token),
+        getMonitoringEvents(token), getMonitoringNotifications(token), getDriftReports(token), getTrainingAlgorithms(token),
+      ])
+      setTrainingJobs(jobResult.items)
+      setPreprocessingJobs(prepResult.items)
+      setModels(modelResult.items)
+      setDatasets(datasetResult.items)
+      setEvents(eventResult.items)
+      setNotifications(notificationResult.items)
+      setDriftReports(driftResult.items)
+      setAlgorithmsByType((current) => JSON.stringify(current) === JSON.stringify(algorithmResult) ? current : algorithmResult)
     } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 401) { onSessionExpired(reason); return }
-      setJobsError(reason instanceof Error ? reason.message : 'Could not load preprocessing jobs.')
-    } finally { setJobsLoading(false) }
-  }
-
-  async function handleCancel(job: PreprocessingJobRecord) {
-    if (!window.confirm(`Cancel preprocessing job ${job.id.slice(0, 8)}?`)) return
-    try {
-      await cancelPreprocessingJob(token, job.id)
-      await loadJobs()
-    } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 401) { onSessionExpired(reason); return }
-      setJobsError(reason instanceof Error ? reason.message : 'Could not cancel job.')
-    }
-  }
-
-  async function handleRetry(job: PreprocessingJobRecord) {
-    if (!window.confirm(`Retry preprocessing job ${job.id.slice(0, 8)}?`)) return
-    try {
-      await retryPreprocessingJob(token, job.id)
-      await loadJobs()
-    } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 401) { onSessionExpired(reason); return }
-      setJobsError(reason instanceof Error ? reason.message : 'Could not retry job.')
-    }
+      if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason)
+      else setError(reason instanceof Error ? reason.message : 'Monitoring information could not be loaded.')
+    } finally { loadingRef.current = false; setLoading(false); setRefreshing(false) }
   }
 
   useEffect(() => {
-    if (token) void loadJobs()
+    void loadMonitoring(true)
+    const timer = window.setInterval(() => { void loadMonitoring(false) }, 3500)
+    return () => window.clearInterval(timer)
+    // The token defines the monitoring session; polling uses the same loader for its lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token])
 
-  const activeJobs = jobs.filter((j) => j.status === 'queued' || j.status === 'running').length
-  const completedJobs = jobs.filter((j) => j.status === 'completed').length
-  const failedJobs = jobs.filter((j) => j.status === 'failed').length
+  useEffect(() => {
+    if (!selectedModel) return
+    const params = selectedModel.versions[0]?.training_parameters ?? {}
+    const defaultAlgorithm = selectedModel.versions[0]?.algorithm
+    setSelectedAlgorithms(defaultAlgorithm && retrainChoices.includes(defaultAlgorithm) ? [defaultAlgorithm] : retrainChoices.slice(0, 1))
+    setRetrainTestSize(typeof params.test_size === 'number' ? params.test_size : 0.2)
+    setRetrainRandomState(typeof params.random_state === 'number' ? params.random_state : 42)
+    setRetrainPreprocessing(typeof params.preprocessing_enabled === 'boolean' ? params.preprocessing_enabled : false)
+  }, [selectedModelId, algorithmsByType])
 
+  async function handleTrainingCancel(job: TrainingJob) {
+    if (!window.confirm(`Cancel ${job.job_type} job ${job.id.slice(0, 8)}?`)) return
+    try { await cancelTrainingJob(token, job.id); await loadMonitoring() }
+    catch (reason) { if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason); else setActionError(reason instanceof Error ? reason.message : 'Could not cancel training job.') }
+  }
+
+  async function handlePreprocessingCancel(job: PreprocessingJobRecord) {
+    if (!window.confirm(`Cancel preprocessing job ${job.id.slice(0, 8)}?`)) return
+    try { await cancelPreprocessingJob(token, job.id); await loadMonitoring() }
+    catch (reason) { if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason); else setActionError(reason instanceof Error ? reason.message : 'Could not cancel preprocessing job.') }
+  }
+
+  async function handlePreprocessingRetry(job: PreprocessingJobRecord) {
+    try { await retryPreprocessingJob(token, job.id); await loadMonitoring() }
+    catch (reason) { if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason); else setActionError(reason instanceof Error ? reason.message : 'Could not retry preprocessing job.') }
+  }
+
+  async function handleRetraining(event: React.FormEvent) {
+    event.preventDefault()
+    if (!selectedModel || !selectedAlgorithms.length) return
+    setRetraining(true); setActionError('')
+    try {
+      const params = selectedModel.versions[0]?.training_parameters ?? {}
+      const job = await retrainSavedModel(token, selectedModel.id, {
+        algorithms: selectedAlgorithms, test_size: retrainTestSize, random_state: retrainRandomState,
+        preprocessing_enabled: retrainPreprocessing,
+        preprocessing_config: (params.preprocessing_config as Record<string, unknown> | undefined) ?? {},
+      })
+      setActionSuccess(`Retraining job ${job.id.slice(0, 8)} was created. A completed job makes candidates available for review; a new model version is created only after you save one.`)
+      await loadMonitoring()
+    } catch (reason) { if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason); else setActionError(reason instanceof Error ? reason.message : 'Retraining could not be started.') }
+    finally { setRetraining(false) }
+  }
+
+  async function handleCompare(job: TrainingJob) {
+    setActionError('')
+    try { const result = await compareTrainingJob(token, job.id); setComparisons((old) => ({...old, [job.id]: result})) }
+    catch (reason) { if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason); else setActionError(reason instanceof Error ? reason.message : 'Candidate comparison could not be loaded.') }
+  }
+
+  async function handleSaveCandidate(job: TrainingJob, candidateId: string, algorithm: string) {
+    const model = job.job_type === 'retraining' ? models.find((item) => item.id === job.source_model_id) : undefined
+    const suggestedName = model?.name ?? `${algorithm} model`
+    const name = window.prompt(model ? `Save as a new version of “${model.name}”` : 'Name this saved model', suggestedName)
+    if (!name?.trim()) return
+    try {
+      const saved = await saveTrainingCandidate(token, candidateId, name.trim(), model?.id)
+      const newestVersion = saved.versions[0]?.version_number
+      setActionSuccess(model
+        ? `${model.name} v${newestVersion ?? 'new'} is saved and available in Models. Previous versions were preserved.`
+        : `${saved.name} was saved and is available in Models.`)
+      await loadMonitoring()
+    }
+    catch (reason) { if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason); else setActionError(reason instanceof Error ? reason.message : 'Candidate could not be saved.') }
+  }
+
+  async function handleReadNotification(event: OperationalEvent) {
+    try {
+      const updated = await markMonitoringNotificationRead(token, event.id)
+      setNotifications((current) => current.map((item) => item.id === updated.id ? updated : item))
+      setEvents((current) => current.map((item) => item.id === updated.id ? updated : item))
+    } catch (reason) { if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason); else setActionError(reason instanceof Error ? reason.message : 'Notification could not be updated.') }
+  }
+
+  async function handleClearJobs() {
+    const terminalCount = trainingJobs.filter((job) => !['pending','running'].includes(job.status)).length
+    if (!window.confirm(`Clear ${terminalCount} completed/failed training job(s) from this monitoring view? Training results, saved models, versions, datasets and MLflow artifacts will be preserved.`)) return
+    setActionError(''); setActionSuccess('')
+    try {
+      const result = await clearMonitoringJobHistory(token)
+      setActionSuccess(`${result.cleared_count} terminal job(s) were cleared from monitoring history.${result.active_count ? ` ${result.active_count} active job(s) were kept because they are still running.` : ''}`)
+      await loadMonitoring()
+    } catch (reason) { if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason); else setActionError(reason instanceof Error ? reason.message : 'Could not clear job history.') }
+  }
+
+  async function handleClearNotifications() {
+    if (!window.confirm('Clear all notifications from this account? Training jobs, saved models and model versions will remain unchanged.')) return
+    setActionError(''); setActionSuccess('')
+    try {
+      const result = await clearMonitoringNotifications(token)
+      setNotifications([])
+      setActionSuccess(`${result.cleared_count} notification(s) cleared.`)
+      await loadMonitoring()
+    } catch (reason) { if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason); else setActionError(reason instanceof Error ? reason.message : 'Could not clear notifications.') }
+  }
+
+  async function handleClearNotification(event: OperationalEvent) {
+    if (!window.confirm(`Clear notification “${event.title}”? This will not affect the related job or model.`)) return
+    try {
+      await clearMonitoringNotification(token, event.id)
+      setNotifications((current) => current.filter((item) => item.id !== event.id))
+      setActionSuccess('Notification cleared.')
+    } catch (reason) { if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason); else setActionError(reason instanceof Error ? reason.message : 'Could not clear notification.') }
+  }
+
+  async function handleClearActivity() {
+    if (!window.confirm('Clear this account’s activity history? Training results, jobs, saved models, versions and notifications will be preserved.')) return
+    setActionError(''); setActionSuccess('')
+    try {
+      const result = await clearMonitoringActivity(token)
+      setEvents([])
+      setActionSuccess(`${result.cleared_count} activity record(s) cleared.`)
+      await loadMonitoring()
+    } catch (reason) { if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason); else setActionError(reason instanceof Error ? reason.message : 'Could not clear activity history.') }
+  }
+
+  async function handleDriftAssessment(event: React.FormEvent) {
+    event.preventDefault()
+    if (!driftModelId || !driftDatasetId) return
+    setAssessingDrift(true); setActionError('')
+    try {
+      const report = await createDriftAssessment(token, driftModelId, driftDatasetId)
+      setDriftReports((current) => [report, ...current.filter((item) => item.id !== report.id)])
+      await loadMonitoring()
+    } catch (reason) { if (reason instanceof ApiError && reason.status === 401) onSessionExpired(reason); else setActionError(reason instanceof Error ? reason.message : 'Drift assessment failed.') }
+    finally { setAssessingDrift(false) }
+  }
+
+  const activeJobs = trainingJobs.filter((job) => ['queued','pending','running'].includes(job.status)).length
+  const completedJobs = trainingJobs.filter((job) => job.status === 'completed').length
+  const failedJobs = trainingJobs.filter((job) => ['failed','partially_completed'].includes(job.status)).length
   return <>
-    <Heading eyebrow="OPERATIONAL CONTROL CENTER" title="System Monitoring" description="Preprocessing job lifecycle and operational monitoring." action={
-      <button className="secondary-button" onClick={() => { setRefreshing(true); void loadJobs().finally(() => setRefreshing(false)) }} disabled={refreshing || jobsLoading}>
-        <Icon name={refreshing ? 'refresh' : 'clock'} size={14} /> Refresh
+    <Heading eyebrow="OPERATIONAL CONTROL CENTER" title="System Monitoring" description="Monitor training runs, model quality, drift, and operational events." action={
+      <button className="secondary-button" onClick={() => { setRefreshing(true); void loadMonitoring() }} disabled={refreshing || loading}>
+        <Icon name="refresh" size={14} /> {refreshing ? 'Refreshing…' : 'Refresh'}
       </button>
     } />
-    <div className="metric-grid"><Metric label="ACTIVE JOBS" value={String(activeJobs)}/><Metric label="COMPLETED JOBS" value={String(completedJobs)}/><Metric label="FAILED JOBS" value={String(failedJobs)}/><Metric label="TOTAL JOBS" value={String(jobs.length)}/></div>
-    {jobsError && <div className="inline-alert" role="alert">{jobsError}</div>}
-    <section className="workspace-panel monitoring-panel">
-      <div className="panel-title"><div><h2>Preprocessing jobs</h2><p>Create, cancel, and retry preprocessing jobs for your datasets.</p></div></div>
-      {jobs.length === 0 ? <div className="empty-state"><span className="empty-state-icon" aria-hidden="true">📋</span><h3>No preprocessing jobs yet</h3><p>Run preprocessing from the Preprocessing workspace to create jobs here.</p></div> : (
-        <div className="table-scroll"><table className="data-table"><thead><tr><th>Job</th><th>Dataset</th><th>Mode</th><th>Status</th><th>Progress</th><th>Started</th><th>Actions</th></tr></thead><tbody>
-          {jobs.map((job) => (
-            <tr key={job.id}>
-              <td><code>{job.id.slice(0, 8)}</code></td>
-              <td>{job.dataset_id.slice(0, 8)}</td>
-              <td>{job.mode}</td>
-              <td><span className={`status-pill ${job.status === 'completed' ? '' : job.status === 'failed' ? 'danger-pill' : 'muted-pill'}`}>{job.status}</span></td>
-              <td>{job.progress_percentage}%</td>
-              <td>{new Date(job.start_time).toLocaleString()}</td>
-              <td><div className="table-actions">
-                {job.status === 'queued' || job.status === 'running' ? <button className="text-action danger" onClick={() => void handleCancel(job)}>Cancel</button> : null}
-                {(job.status === 'failed' || job.status === 'cancelled') && <button className="text-action" onClick={() => void handleRetry(job)}>Retry</button>}
-              </div></td>
-            </tr>
-          ))}
-        </tbody></table></div>
-      )}
-    </section>
-    <section className="workspace-panel monitoring-panel"><div className="panel-title"><div><h2>Model performance</h2><p>Performance information for saved models.</p></div></div><EmptyState icon="chart" title="Model performance unavailable" text="Model training and performance APIs are not yet implemented."/></section>
-    <section className="workspace-panel monitoring-panel"><div className="panel-title"><div><h2>Drift alerts</h2><p>Data drift information from operational monitoring.</p></div></div><EmptyState icon="activity" title="Drift monitoring unavailable" text="Drift detection and alert APIs are not yet implemented."/></section>
-    <section className="workspace-panel monitoring-panel"><div className="panel-title"><div><h2>Notifications</h2><p>Training and system notifications.</p></div></div><EmptyState icon="bell" title="Notifications unavailable" text="Notification APIs are not yet implemented."/></section>
-    <section className="workspace-panel monitoring-panel"><div className="panel-title"><div><h2>Activity history</h2><p>Recent operational events.</p></div></div><EmptyState icon="clock" title="Activity history unavailable" text="Activity history API is not yet implemented."/></section>
+    {error && <div className="inline-alert" role="alert">{error}<button className="text-action" onClick={() => void loadMonitoring(true)}>Retry</button></div>}
+    {actionError && <div className="inline-alert" role="alert">{actionError}<button className="text-action" onClick={() => setActionError('')}>Dismiss</button></div>}
+    {actionSuccess && <div className="inline-success" role="status">{actionSuccess}<button className="text-action" onClick={() => setActionSuccess('')}>Dismiss</button>{actionSuccess.includes('available in Models') && <button className="text-action" onClick={() => onNavigate('Models')}>Open Models</button>}</div>}
+    {loading ? <section className="workspace-panel"><p role="status">Loading operational data…</p></section> : <>
+      <div className="metric-grid"><Metric label="ACTIVE TRAINING" value={String(activeJobs)}/><Metric label="COMPLETED JOBS" value={String(completedJobs)}/><Metric label="FAILED / PARTIAL" value={String(failedJobs)}/><Metric label="UNREAD ALERTS" value={String(notifications.filter((item) => !item.is_read).length)}/></div>
+
+      <section className="workspace-panel monitoring-panel">
+        <div className="panel-title"><div><h2>Training and retraining jobs</h2><p>Progress, candidate outcomes, persisted logs, and user-owned job details. Refreshes automatically while open.</p>{activeJobs > 0 && <small className="config-note">{activeJobs} active job(s) cannot be cleared while pending or running. Finish or cancel them first.</small>}</div><button className="text-action danger" disabled={!trainingJobs.some((job) => !['pending','running'].includes(job.status))} onClick={() => void handleClearJobs()}>Clear history</button></div>
+        {!trainingJobs.length ? <EmptyState icon="activity" title="No training jobs yet" text="Start an initial model training run from Pipeline or retrain a saved model below."/> : <div className="monitoring-job-list">{trainingJobs.map((job) => {
+          const dataset = datasets.find((item) => item.id === job.dataset_id)
+          const sourceModel = models.find((item) => item.id === job.source_model_id)
+          const comparison = comparisons[job.id]
+          const recommended = comparison?.recommended_candidate_id
+          return <article className="monitoring-job-card" key={job.id}>
+            <div className="monitoring-job-top"><div><strong>{job.job_type === 'retraining' ? `Retraining · ${sourceModel?.name ?? 'Saved model'}` : 'Initial training'}</strong><small>{dataset?.name ?? `Dataset ${job.dataset_id.slice(0, 8)}`} · {job.problem_type} · {new Date(job.created_at).toLocaleString()}</small></div><span className={`monitor-status status-${job.status}`}>{job.status.replaceAll('_', ' ')}</span></div>
+            <div className="monitoring-job-meta"><span>Job <code>{job.id.slice(0, 8)}</code></span><span>Algorithms: {job.algorithms.join(', ')}</span>{job.current_algorithm && <span>Running: {job.current_algorithm}</span>}<span>{job.elapsed_seconds != null ? `${job.elapsed_seconds.toFixed(1)}s elapsed` : 'Duration pending'}</span></div>
+            <div className="monitoring-progress"><progress max="100" value={job.progress_percentage}/><span>{job.progress_percentage}%</span>{['pending','running'].includes(job.status) && <button className="text-action danger" onClick={() => void handleTrainingCancel(job)}>Cancel</button>}</div>
+            {job.error_message && <p className="candidate-error">{job.error_message}</p>}
+            {job.job_type === 'retraining' && ['completed','partially_completed'].includes(job.status) && <p className="config-note">Retraining finished. Successful candidates are ready below. No new model version exists until you explicitly save a candidate.</p>}
+            <details className="monitoring-details"><summary>Job details, logs, and {job.experiments.length} candidate(s)</summary>
+              <div className="table-scroll"><table className="data-table"><thead><tr><th>Candidate</th><th>Status</th><th>Duration</th><th>Metrics / error</th><th>Action</th></tr></thead><tbody>{job.experiments.map((candidate) => <tr key={candidate.id}><td>{candidate.algorithm}{candidate.mlflow_run_id && <small>MLflow {candidate.mlflow_run_id.slice(0, 8)}</small>}</td><td>{candidate.status}</td><td>{candidate.execution_seconds != null ? `${candidate.execution_seconds.toFixed(2)}s` : '—'}</td><td>{candidate.status === 'completed' ? <pre>{JSON.stringify(candidate.metrics, null, 1)}</pre> : candidate.error_message || 'No result available'}</td><td>{candidate.status === 'completed' && <button className="secondary-button" onClick={() => void handleSaveCandidate(job, candidate.id, candidate.algorithm)}>Save{job.job_type === 'retraining' ? ' new version' : ' model'}</button>}</td></tr>)}</tbody></table></div>
+              {job.execution_logs.length > 0 && <div className="monitoring-logs"><strong>Execution log</strong>{job.execution_logs.map((entry, index) => <p key={`${entry.time}-${index}`}><time>{new Date(entry.time).toLocaleTimeString()}</time> {entry.message}</p>)}</div>}
+              <button className="text-action" onClick={() => void handleCompare(job)}>Compare candidates</button>
+              {comparison && <div className="comparison-summary"><strong>Recommendation: {comparison.recommended_candidate_id ? comparison.candidates.find((item) => item.id === recommended)?.algorithm : 'Unavailable'}</strong><span>{comparison.primary_metric} · {comparison.direction === 'maximize' ? 'higher is better' : 'lower is better'} · recommendation only</span><div className="table-scroll"><table className="data-table"><thead><tr><th>Algorithm</th><th>Status</th><th>{comparison.primary_metric}</th><th>Result</th></tr></thead><tbody>{comparison.candidates.map((candidate) => <tr key={candidate.id}><td>{candidate.algorithm}</td><td>{candidate.status}</td><td>{candidate.metrics[comparison.primary_metric] == null ? 'Unavailable' : String(candidate.metrics[comparison.primary_metric])}</td><td>{candidate.id === recommended ? 'Recommended' : candidate.error_message ?? '—'}</td></tr>)}</tbody></table></div></div>}
+            </details>
+          </article>
+        })}</div>}
+      </section>
+
+      <section className="workspace-panel monitoring-panel">
+        <div className="panel-title"><div><h2>Retrain a saved model</h2><p>Retraining creates a separate job. Saving a candidate adds a new version and preserves existing versions.</p></div></div>
+        {!models.length ? <EmptyState icon="beaker" title="No saved models available" text="Save a completed candidate from Pipeline before starting operational retraining."/> : <form className="monitoring-form" onSubmit={(event) => void handleRetraining(event)}>
+          <label className="form-field">Saved model<select required value={selectedModelId} onChange={(event) => setSelectedModelId(event.target.value)}><option value="">Choose a model</option>{models.map((model) => <option key={model.id} value={model.id}>{model.name} · {model.problem_type} · v{model.versions[0]?.version_number ?? '—'}</option>)}</select></label>
+          {selectedModel && <><p className="config-note">Source: {datasets.find((item) => item.id === selectedModel.source_dataset_id)?.name ?? selectedModel.source_dataset_id} · Task: {selectedModel.problem_type} · Target: {String(selectedModel.versions[0]?.training_parameters.target_column ?? 'stored source configuration')}</p><div className="algorithm-grid">{retrainChoices.map((algorithm) => <label className={`algorithm-option ${selectedAlgorithms.includes(algorithm) ? 'selected' : ''}`} key={algorithm}><input type="checkbox" checked={selectedAlgorithms.includes(algorithm)} onChange={() => setSelectedAlgorithms((current) => current.includes(algorithm) ? current.filter((item) => item !== algorithm) : [...current, algorithm])}/><span>{algorithm}</span></label>)}</div><div className="training-options"><label className="form-field">Test size<input type="number" min="0.1" max="0.5" step="0.05" value={retrainTestSize} onChange={(event) => setRetrainTestSize(Number(event.target.value))}/></label><label className="form-field">Random state<input type="number" min="0" step="1" value={retrainRandomState} onChange={(event) => setRetrainRandomState(Number(event.target.value))}/></label><label className="preprocessing-toggle"><input type="checkbox" checked={retrainPreprocessing} onChange={(event) => setRetrainPreprocessing(event.target.checked)}/> Reuse saved preprocessing setting</label></div><button className="primary-button" disabled={retraining || !selectedAlgorithms.length}>{retraining ? 'Starting retraining…' : 'Start retraining'}</button></>}
+        </form>}
+      </section>
+
+      <section className="workspace-panel monitoring-panel">
+        <div className="panel-title"><div><h2>Model performance</h2><p>Evaluation metrics persisted with saved model versions.</p></div></div>
+        {!models.length ? <EmptyState icon="chart" title="No saved model metrics" text="Metrics appear after a candidate is explicitly saved from a training run."/> : <div className="model-performance-list">{models.map((model) => <article key={model.id}><div><strong>{model.name}</strong><small>{model.problem_type} · {datasets.find((item) => item.id === model.source_dataset_id)?.name ?? 'Source dataset'} · {model.versions.length} version(s)</small></div>{model.versions.map((version) => <details key={version.id}><summary>v{version.version_number} · {version.algorithm} · {new Date(version.created_at).toLocaleDateString()}</summary><div className="performance-metrics">{(model.problem_type === 'classification' ? ['accuracy','precision','recall','f1','roc_auc'] : ['mae','mse','rmse','r2']).map((name) => <span key={name}><small>{name.toUpperCase()}</small><strong>{version.metrics[name] == null ? 'Unavailable' : typeof version.metrics[name] === 'number' ? Number(version.metrics[name]).toFixed(4) : String(version.metrics[name])}</strong></span>)}</div></details>)}</article>)}</div>}
+      </section>
+
+      <section className="workspace-panel monitoring-panel">
+        <div className="panel-title"><div><h2>Data drift assessment</h2><p>Compare an owned dataset against the exact training data for a saved model. Reports use real per-feature statistical tests.</p></div></div>
+        {!models.length || !datasets.length ? <EmptyState icon="activity" title="Drift assessment needs a model and data" text="Save a model and upload a current dataset to compare distributions."/> : <form className="monitoring-form monitoring-inline-form" onSubmit={(event) => void handleDriftAssessment(event)}><label className="form-field">Model<select required value={driftModelId} onChange={(event) => setDriftModelId(event.target.value)}><option value="">Select saved model</option>{models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}</select></label><label className="form-field">Current dataset<select required value={driftDatasetId} onChange={(event) => setDriftDatasetId(event.target.value)}><option value="">Select comparison dataset</option>{datasets.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}</select></label><button className="secondary-button" disabled={assessingDrift || !driftModelId || !driftDatasetId}>{assessingDrift ? 'Assessing…' : 'Assess drift'}</button></form>}
+        {!driftReports.length ? <EmptyState icon="chart" title="No drift assessments yet" text="No alert is shown until a statistical comparison has been run."/> : <div className="drift-report-list">{driftReports.map((report) => <details key={report.id}><summary><span className={`monitor-status status-${report.status}`}>{report.status.replaceAll('_', ' ')}</span> · {report.severity} · {new Date(report.created_at).toLocaleString()} · {report.result.drifted_feature_count}/{report.result.evaluated_feature_count} features</summary>{report.result.compatibility?.message && <p className={report.result.compatibility.compatible ? 'config-note' : 'candidate-error'}>{report.result.compatibility.message}</p>}<div className="table-scroll"><table className="data-table"><thead><tr><th>Feature</th><th>Method</th><th>Statistic</th><th>p-value</th><th>Drift</th></tr></thead><tbody>{report.result.features.map((feature) => <tr key={feature.feature}><td>{feature.feature}</td><td>{feature.method}</td><td>{feature.statistic == null ? 'Unavailable' : feature.statistic.toFixed(4)}</td><td>{feature.p_value == null ? 'Unavailable' : feature.p_value.toPrecision(3)}</td><td>{feature.drifted == null ? feature.message ?? 'Not evaluated' : feature.drifted ? 'Detected' : 'Not detected'}</td></tr>)}</tbody></table></div><p className="config-note">Model prediction drift: {report.result.model_prediction_drift?.available ? report.result.model_prediction_drift.drifted ? `Detected (p=${report.result.model_prediction_drift.p_value?.toPrecision(3) ?? "unavailable"})` : `Not detected (p=${report.result.model_prediction_drift.p_value?.toPrecision(3) ?? "unavailable"})` : report.result.model_prediction_drift?.message ?? "Unavailable"}</p><small>{report.result.limitations}</small></details>)}</div>}
+      </section>
+
+      <div className="monitoring-columns">
+        <section className="workspace-panel monitoring-panel"><div className="panel-title"><div><h2>Notifications</h2><p>Persistent training and drift alerts · {notifications.filter((item) => !item.is_read).length} unread.</p></div><button className="text-action danger" disabled={!notifications.length} onClick={() => void handleClearNotifications()}>Clear all</button></div>{!notifications.length ? <EmptyState icon="bell" title="No notifications" text="Training lifecycle and detected drift events will appear here."/> : <div className="operational-event-list">{notifications.map((item) => <article className={item.is_read ? '' : 'unread'} key={item.id}><span className={`event-marker severity-${item.severity}`}/><div><strong>{item.title}</strong><p>{item.description}</p><small>{new Date(item.created_at).toLocaleString()} · {item.status}</small></div>{item.entity_type === 'model_version' && <button className="text-action" onClick={() => onNavigate('Models')}>Open model</button>}{!item.is_read && <button className="text-action" onClick={() => void handleReadNotification(item)}>Mark read</button>}<button className="text-action danger" onClick={() => void handleClearNotification(item)}>Clear</button></article>)}</div>}</section>
+        <section className="workspace-panel monitoring-panel"><div className="panel-title"><div><h2>Activity history</h2><p>Persistent events for this account.</p></div><button className="text-action danger" disabled={!events.length} onClick={() => void handleClearActivity()}>Clear history</button></div>{!events.length ? <EmptyState icon="clock" title="No activity recorded" text="New training, retraining, notification, and drift events will be recorded here."/> : <div className="operational-event-list">{events.map((item) => <article key={item.id}><span className={`event-marker severity-${item.severity}`}/><div><strong>{item.title}</strong><p>{item.description}</p><small>{new Date(item.created_at).toLocaleString()} · {item.status}</small></div></article>)}</div>}</section>
+      </div>
+
+      {!!preprocessingJobs.length && <section className="workspace-panel monitoring-panel"><details><summary>Preprocessing jobs ({preprocessingJobs.length})</summary><div className="table-scroll"><table className="data-table"><thead><tr><th>Job</th><th>Dataset</th><th>Mode</th><th>Status</th><th>Progress</th><th>Started</th><th>Actions</th></tr></thead><tbody>{preprocessingJobs.map((job) => <tr key={job.id}><td><code>{job.id.slice(0, 8)}</code></td><td>{datasets.find((item) => item.id === job.dataset_id)?.name ?? job.dataset_id.slice(0, 8)}</td><td>{job.mode}</td><td>{job.status}</td><td>{job.progress_percentage}%</td><td>{new Date(job.start_time).toLocaleString()}</td><td>{['queued','running'].includes(job.status) ? <button className="text-action danger" onClick={() => void handlePreprocessingCancel(job)}>Cancel</button> : ['failed','cancelled'].includes(job.status) ? <button className="text-action" onClick={() => void handlePreprocessingRetry(job)}>Retry</button> : '—'}</td></tr>)}</tbody></table></div></details></section>}
+    </>}
   </>
 }
 
@@ -665,10 +909,10 @@ function App() {
         {page === 'Home' && <HomePage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} onRetry={() => setReloadDatasets((current) => current + 1)} onNavigate={navigate} username={user.username}/>}
         {page === 'Datasets' && <DatasetPage datasets={datasets} state={datasetsState} error={datasetsError} onRetry={() => setReloadDatasets((current) => current + 1)} onUpload={uploadDataset} onDelete={setDeleteDataset} onPreview={previewDatasetFile} onPreviewVersion={(dataset) => setPreviewDataset(dataset)} onSelectVersion={(version) => { notify(`Selected ${version.name} (v${version.version_number ?? '—'}). It can be previewed here; pipeline integration is a next step.`); }} token={token} onSessionExpired={expireSessionOnUnauthorized} onVersionsLoaded={(versions) => setAllVersions(versions)}/>}
         {page === 'Visualize' && <VisualizationPage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} token={token} onRetry={() => setReloadDatasets((current) => current + 1)} onGoToDatasets={() => navigate('Datasets')} onSessionExpired={expireSessionOnUnauthorized}/>}
-        {page === 'Pipeline' && <PipelinePage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} versions={allVersions} onRetry={() => setReloadDatasets((current) => current + 1)} onNavigate={navigate}/>}
-        {page === 'Models' && <ModelsPage/>}
+        {page === 'Pipeline' && <PipelinePage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} versions={allVersions} onRetry={() => setReloadDatasets((current) => current + 1)} onNavigate={navigate} token={token ?? ''} onSessionExpired={expireSessionOnUnauthorized}/>}
+        {page === 'Models' && <ModelsPage token={token ?? ''} onSessionExpired={expireSessionOnUnauthorized}/>}
         {page === 'Preprocessing' && <PreprocessingPage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} token={token} onRetry={() => setReloadDatasets((current) => current + 1)} onNavigate={navigate} onSessionExpired={expireSessionOnUnauthorized} notify={notify}/>}
-        {page === 'System Monitoring' && <MonitoringPage token={token ?? ''} onSessionExpired={expireSessionOnUnauthorized}/>}
+        {page === 'System Monitoring' && <MonitoringPage token={token ?? ''} onSessionExpired={expireSessionOnUnauthorized} onNavigate={navigate}/>}
         <footer className="footer"><span><span className="footer-mark">✳</span> Built for the work behind the model.</span><span>AUTONOMOUS ML ENGINEER <i>·</i> 2026</span></footer>
       </div>
     </main>

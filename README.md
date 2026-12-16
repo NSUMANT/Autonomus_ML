@@ -92,4 +92,26 @@ For a command-line build, from `android/` run:
 - `GET /datasets/{dataset_id}/file` — download the original CSV for visualization; ownership is enforced.
 - `DELETE /datasets/{dataset_id}` — delete the owned dataset and stored original.
 
-There are no training, saved-model, job, monitoring, or notification APIs in this milestone; those sections remain empty/unavailable rather than displaying fabricated records.
+Training and candidate lifecycle endpoints are listed in FastAPI `/docs`. Each selected algorithm creates an application candidate record and, when MLflow is available, a corresponding MLflow run.
+
+## MLflow tracking (Docker Compose)
+
+The Compose stack includes an MLflow tracking server at <http://localhost:5001> (container port 5000). FastAPI uses the internal URI `http://mlflow:5000`; local backend processes can use `MLFLOW_TRACKING_URI=http://localhost:5001`. `MLFLOW_EXPERIMENT_PREFIX` controls the classification/regression experiment names.
+
+MLflow metadata is stored in the separate PostgreSQL database `mlflow_tracking`; application records and ownership remain in `autonomous_ml`. On a fresh PostgreSQL volume, `docker/postgres-init/01-create-mlflow-db.sh` creates the tracking database using the configured `POSTGRES_USER` and existing PostgreSQL credentials. The server's artifact directory is persisted in the `mlflow_artifacts` volume and served through MLflow's artifact proxy. PostgreSQL data remains in `postgres_data`.
+
+Start or rebuild the full stack with:
+
+```bash
+docker compose up -d --build
+```
+
+Each algorithm candidate is logged as its own MLflow run, tagged with the application training job, candidate, user, dataset/version, task, and target identifiers. Parameters, numeric evaluation metrics, fitted pipeline/preprocessor artifacts, and evaluation JSON are logged. Tracking failures are added to the job execution log and do not invalidate successfully persisted application training results. MLflow runs are not saved application models; users must still explicitly save candidates in Pipeline. MLflow run details are available through ownership-checked `GET /training/jobs/{job_id}/mlflow` and `GET /training/candidates/{candidate_id}/mlflow` routes.
+
+For an existing PostgreSQL Docker volume, the init script does not run again automatically. Create the isolated database once using an administrative PostgreSQL connection before starting MLflow:
+
+```sql
+CREATE DATABASE mlflow_tracking OWNER autonomous_ml;
+```
+
+Do not put database passwords in source files. Configure `POSTGRES_PASSWORD` in the deployment environment and keep `.env` files private.

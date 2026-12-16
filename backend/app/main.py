@@ -7,6 +7,7 @@ from app.api.models import router as models_router
 from app.api.training import router as training_router
 from app.api.visualizations import router as visualizations_router
 from app.api.preprocessing import router as preprocessing_router
+from app.api.monitoring import router as monitoring_router
 from app.core.config import settings
 
 app = FastAPI(title="Autonomous ML Engineer API", version="0.2.0")
@@ -25,6 +26,7 @@ app.include_router(visualizations_router)
 app.include_router(preprocessing_router)
 app.include_router(training_router)
 app.include_router(models_router)
+app.include_router(monitoring_router)
 
 
 @app.get("/", tags=["health"])

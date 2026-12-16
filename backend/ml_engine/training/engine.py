@@ -8,6 +8,7 @@ on the training split only and saved alongside the candidate artifact.
 from __future__ import annotations
 
 import uuid
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
+    roc_auc_score,
     f1_score,
     mean_absolute_error,
     mean_squared_error,
@@ -61,6 +63,19 @@ MIN_TRAINING_ROWS = 10
 
 class TrainingError(ValueError):
     """A user-facing training configuration or data error."""
+
+
+def _json_class_label(value: Any) -> str | int | float | bool | None:
+    """Convert a fitted target class into a stable JSON-native label."""
+    if isinstance(value, np.generic):
+        value = value.item()
+    if value is None or isinstance(value, (str, int, bool)):
+        return value
+    if isinstance(value, float):
+        return value if np.isfinite(value) else str(value)
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
 
 
 @dataclass
@@ -104,7 +119,7 @@ def _build_estimator(problem_type: str, algorithm: str, random_state: int):
                 eval_metric="logloss",
             )
         if algorithm == "Support Vector Machine":
-            return SVC(random_state=random_state)
+            return SVC(C=1.0, kernel="rbf", gamma="scale", probability=True, random_state=random_state)
     else:
         if algorithm == "Linear Regression":
             return LinearRegression()
@@ -128,7 +143,7 @@ def _build_estimator(problem_type: str, algorithm: str, random_state: int):
                 eval_metric="rmse",
             )
         if algorithm == "Support Vector Regressor":
-            return SVR()
+            return SVR(C=1.0, kernel="rbf", gamma="scale", epsilon=0.1)
     raise TrainingError(f"Unsupported algorithm for {problem_type}: {algorithm}")
 
 
@@ -189,8 +204,10 @@ def _prepare_features(
         )
 
     features = data.drop(columns=[target_column])
+    features = features.replace([np.inf, -np.inf], np.nan)
     # Columns that are entirely empty cannot contribute to a model.
     features = features.loc[:, ~features.isna().all(axis=0)]
+    features = features.loc[:, features.nunique(dropna=True) > 1]
     if features.shape[1] == 0:
         raise TrainingError("The dataset has no feature columns besides the target")
 
@@ -217,7 +234,6 @@ def _prepare_features(
                 f"The regression target needs at least {MIN_TRAINING_ROWS} numeric values"
             )
     else:
-        target = target.astype(str)
         if target.nunique() < 2:
             raise TrainingError("Classification requires at least two target classes")
 
@@ -299,12 +315,14 @@ def train_candidate(
     preprocessing_config: dict[str, Any] | None = None,
     test_size: float = 0.2,
     random_state: int = 42,
+    stage_callback: Any | None = None,
 ) -> CandidateResult:
     """Train one algorithm and persist the fitted pipeline and preprocessor."""
     config = dict(preprocessing_config or {})
     if algorithm not in algorithms_for(problem_type):
         raise TrainingError(f"Unsupported algorithm for {problem_type}: {algorithm}")
 
+    stage_started = time.monotonic()
     features, target, numeric_columns, categorical_columns, impute_missing = _prepare_features(
         frame,
         target_column,
@@ -312,34 +330,62 @@ def train_candidate(
         preprocessing_enabled,
         config,
     )
+    if stage_callback:
+        stage_callback("data_preparation", time.monotonic() - stage_started)
 
     encoder: LabelEncoder | None = None
     labels: list[int] = []
+    original_class_labels: list[Any] = []
     if problem_type == "classification":
         encoder = LabelEncoder().fit(target)
+        original_class_labels = [_json_class_label(value) for value in encoder.classes_]
         target = pd.Series(encoder.transform(target), index=target.index)
         labels = list(range(len(encoder.classes_)))
 
+    stage_started = time.monotonic()
     features_train, features_test, target_train, target_test = _split(
         features, target, problem_type, test_size, random_state
     )
     if len(target_test) == 0:
         raise TrainingError("The training split produced an empty test set")
+    if stage_callback:
+        stage_callback("train_test_split", time.monotonic() - stage_started)
 
     preprocessor = _build_preprocessor(
         features_train, numeric_columns, categorical_columns, impute_missing
     )
+    stage_started = time.monotonic()
     estimator = _build_estimator(problem_type, algorithm, random_state)
     pipeline = Pipeline([("preprocess", preprocessor), ("model", estimator)])
+    if stage_callback:
+        stage_callback("model_initialized", time.monotonic() - stage_started)
+        stage_callback("fit_started", 0.0)
+    stage_started = time.monotonic()
     pipeline.fit(features_train, target_train)
+    if stage_callback:
+        stage_callback("fit", time.monotonic() - stage_started)
+        stage_callback("evaluation_started", 0.0)
+    stage_started = time.monotonic()
     predictions = pipeline.predict(features_test)
 
     if problem_type == "classification":
         metrics = _classification_metrics(target_test, predictions, labels)
+        try:
+            probabilities = pipeline.predict_proba(features_test)
+            if len(labels) == 2:
+                metrics["roc_auc"] = float(roc_auc_score(target_test, probabilities[:, 1]))
+            else:
+                metrics["roc_auc"] = float(roc_auc_score(target_test, probabilities, multi_class="ovr", average="weighted"))
+        except (AttributeError, ValueError):
+            pass
         if encoder is not None:
-            metrics["class_labels"] = [str(label) for label in encoder.classes_]
+            metrics["class_labels"] = original_class_labels
+            # Preserve original scalar values and their LabelEncoder order in
+            # both the artifact and the application-owned saved version.
+            pipeline._target_classes = original_class_labels
     else:
         metrics = _regression_metrics(target_test, predictions)
+        metrics["prediction_samples"] = [{"actual": float(actual), "predicted": float(predicted)} for actual, predicted in zip(target_test.iloc[:50], predictions[:50])]
 
     metrics.update(
         {
@@ -348,6 +394,24 @@ def train_candidate(
             "feature_count": int(features.shape[1]),
         }
     )
+    if stage_callback:
+        stage_callback("evaluation", time.monotonic() - stage_started)
+    categorical_values: dict[str, list[str]] = {}
+    if categorical_columns:
+        categorical_encoder = preprocessor.named_transformers_["categorical"].named_steps["encode"]
+        categorical_values = {
+            column: [str(value) for value in values]
+            for column, values in zip(categorical_columns, categorical_encoder.categories_)
+        }
+    feature_ranges = {}
+    for column in numeric_columns:
+        observed = pd.to_numeric(features_train[column], errors="coerce").dropna()
+        if not observed.empty:
+            feature_ranges[column] = {
+                "min": float(observed.min()),
+                "max": float(observed.max()),
+            }
+
     parameters = {
         "algorithm": algorithm,
         "test_size": test_size,
@@ -355,14 +419,29 @@ def train_candidate(
         "preprocessing_enabled": preprocessing_enabled,
         "preprocessing_config": config,
         "target_column": target_column,
+        "feature_columns": list(features.columns),
+        "numeric_features": numeric_columns,
+        "categorical_features": categorical_columns,
+        "categorical_values": categorical_values,
+        "class_labels": original_class_labels,
+        "feature_ranges": feature_ranges,
+        "estimator_parameters": {
+            key: value for key, value in estimator.get_params(deep=False).items()
+            if value is None or isinstance(value, (str, int, float, bool))
+        },
     }
 
     output_dir.mkdir(parents=True, exist_ok=True)
     artifact_id = str(candidate_id or uuid.uuid4())
     model_path = output_dir / f"{artifact_id}.joblib"
     preprocessing_path = output_dir / f"{artifact_id}_preprocessing.joblib"
+    if stage_callback:
+        stage_callback("artifact_save_started", 0.0)
+    stage_started = time.monotonic()
     joblib.dump(pipeline, model_path)
     joblib.dump(pipeline.named_steps["preprocess"], preprocessing_path)
+    if stage_callback:
+        stage_callback("artifact_save", time.monotonic() - stage_started)
 
     return CandidateResult(
         algorithm=algorithm,

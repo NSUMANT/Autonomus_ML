@@ -137,3 +137,49 @@
 .issue-recommendations code{font:9px var(--mono);color:#4b6a52}
 .info-action{font-weight:600;border:1px solid #dce7dd;border-radius:5px;padding:4px 7px;background:#f7faf7}
 .info-action:hover{background:#edf5ee;color:#3e714a}
+
+/* Pipeline history and saved-model inference */
+.training-options{display:grid;grid-template-columns:repeat(2,minmax(180px,1fr));gap:14px;margin:14px 0}
+.training-options .form-field small{display:block;color:#849087;font-size:9px;margin-top:4px}
+.candidate-error{display:block;max-width:240px;margin-top:5px;color:#a1453b;white-space:normal;line-height:1.45}
+.prediction-backdrop{position:fixed;inset:0;z-index:80;display:flex;justify-content:flex-end;background:rgba(20,31,23,.42);backdrop-filter:blur(3px)}
+.prediction-panel{position:relative;width:min(620px,100%);height:100%;overflow:auto;border-radius:16px 0 0 16px;padding:30px;background:#fbfcfa;box-shadow:-18px 0 50px rgba(24,39,28,.18)}
+.prediction-panel h2{margin:5px 0 18px;color:#26352a;font-size:24px}
+.prediction-close{position:absolute;top:22px;right:24px}
+.prediction-model-meta{display:grid;gap:6px;margin:0 0 22px;padding:14px 16px;border:1px solid #e1e8e1;border-radius:9px;background:#f4f8f3;color:#69766b;font-size:11px}
+.prediction-model-meta strong{color:#314b36;font-size:14px}
+.prediction-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+.prediction-fields .form-field{min-width:0}
+.prediction-fields input,.prediction-fields select{width:100%;min-height:39px}
+.prediction-actions{display:flex;justify-content:flex-end;gap:9px;margin:22px 0}
+.prediction-result{display:grid;gap:8px;margin-top:20px;padding:18px;border:1px solid #cfe0d0;border-radius:10px;background:#f2f8f1;color:#607064}
+.prediction-result>strong{color:#315e39;font-size:27px;overflow-wrap:anywhere}
+.prediction-result>span{font-size:10px}
+.probability-list{display:flex;gap:8px;flex-wrap:wrap;margin-top:7px}
+.probability-list span{padding:6px 9px;border-radius:6px;background:white;color:#405b45;font-size:10px}
+.prediction-result>small{font-size:10px;color:#6e7b70}
+.prediction-warning{padding:9px 11px;border:1px solid #edd9a8;border-radius:7px;background:#fff9e9;color:#795d20;font-size:11px}
+@media(max-width:620px){.training-options,.prediction-fields{grid-template-columns:1fr}.prediction-panel{padding:25px 18px;border-radius:0}.prediction-close{top:18px;right:18px}.prediction-actions{flex-direction:column-reverse}.prediction-actions button{width:100%}}
+
+/* Operational monitoring workspace */
+.monitoring-job-list,.model-performance-list,.drift-report-list,.operational-event-list{display:flex;flex-direction:column;gap:11px}
+.monitoring-job-card{padding:14px;border:1px solid #e8ede8;border-radius:9px;background:#fcfdfc}
+.monitoring-job-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.monitoring-job-top>div,.model-performance-list article>div:first-child{display:flex;flex-direction:column;gap:5px}
+.monitoring-job-top strong,.model-performance-list article>div:first-child strong{font-size:12px;color:#344139}
+.monitoring-job-top small,.model-performance-list article>div:first-child small{font-size:9px;color:#879188}
+.monitor-status{display:inline-flex;align-items:center;padding:5px 8px;border-radius:20px;background:#eef3ee;color:#617569;font:500 8px var(--mono);text-transform:uppercase;white-space:nowrap}
+.status-running{background:#edf4ff;color:#486e9b}.status-completed,.status-no_drift{background:#edf5ee;color:#4e7957}.status-failed,.status-drift_detected{background:#fff0ed;color:#a55349}.status-partially_completed{background:#fff7e9;color:#916c32}.status-cancelled{background:#f3f3f1;color:#777f78}.status-pending,.status-queued{background:#f1f3f1;color:#7f8981}
+.monitoring-job-meta{display:flex;flex-wrap:wrap;gap:8px 16px;margin:11px 0;color:#7e8980;font-size:9px}.monitoring-job-meta code,.monitoring-job-card code{color:#526c58;font:9px var(--mono)}
+.monitoring-progress{display:flex;align-items:center;gap:10px}.monitoring-progress progress{height:7px;flex:1;accent-color:#6e9a76}.monitoring-progress>span{color:#68766c;font:10px var(--mono)}
+.monitoring-details{margin-top:11px;padding-top:10px;border-top:1px solid #edf0ed}.monitoring-details>summary,.model-performance-list details>summary,.drift-report-list details>summary{cursor:pointer;color:#527259;font-size:10px;font-weight:600}
+.monitoring-details td pre{max-width:380px;max-height:130px;overflow:auto;white-space:pre-wrap;color:#657268;font-size:8px}.monitoring-details td small{display:block;margin-top:4px;color:#879188;font-size:8px}
+.monitoring-logs{margin:12px 0;padding:10px;border-radius:7px;background:#f7f9f7}.monitoring-logs>strong{font-size:10px;color:#45564a}.monitoring-logs p{margin:6px 0 0;color:#748077;font-size:9px}.monitoring-logs time{margin-right:5px;color:#8d978f;font:8px var(--mono)}
+.comparison-summary{margin-top:12px;padding:12px;border:1px solid #e6ede6;border-radius:7px;background:#f8fbf8}.comparison-summary>strong,.comparison-summary>span{display:block;margin-bottom:5px;color:#405c46;font-size:10px}.comparison-summary>span{color:#828d84;font-size:9px}
+.monitoring-form{display:flex;flex-direction:column;gap:8px}.monitoring-form .algorithm-grid{margin:0 0 9px}.training-options{display:flex;align-items:end;gap:14px;flex-wrap:wrap}.training-options>.form-field{min-width:150px;flex:0 1 190px}.preprocessing-toggle{display:flex;align-items:center;gap:7px;margin-bottom:15px;color:#6e7a70;font-size:10px}.preprocessing-toggle input{accent-color:#548161}
+.monitoring-inline-form{display:grid;grid-template-columns:1fr 1fr auto;align-items:end;gap:12px}.monitoring-inline-form .form-field{margin-bottom:0}.monitoring-inline-form .secondary-button{margin-bottom:15px}
+.model-performance-list>article{padding:12px;border:1px solid #e8ede8;border-radius:8px}.model-performance-list details{margin-top:10px;padding-top:9px;border-top:1px solid #eef1ee}.performance-metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px;margin-top:10px}.performance-metrics>span{min-height:51px;padding:8px;border-radius:6px;background:#f6f8f6;display:flex;flex-direction:column;justify-content:space-between;gap:5px}.performance-metrics small{color:#879188;font:8px var(--mono)}.performance-metrics strong{color:#35483a;font:600 11px var(--display)}
+.drift-report-list>details{padding:11px;border:1px solid #e8ede8;border-radius:8px}.drift-report-list .monitor-status{margin-right:4px}.drift-report-list>details>small{display:block;margin-top:8px;color:#89938b;font-size:9px;line-height:1.5}
+.monitoring-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.operational-event-list>article{display:flex;align-items:flex-start;gap:9px;padding:10px 1px;border-bottom:1px solid #edf0ed}.operational-event-list>article.unread{background:#f8fbf8}.event-marker{width:7px;height:7px;margin-top:5px;border-radius:50%;background:#7ca484;flex:none}.severity-error{background:#c66b5e}.severity-warning{background:#d3a55b}.operational-event-list>article>div{flex:1}.operational-event-list strong{font-size:10px;color:#3d493f}.operational-event-list p{margin:4px 0;color:#778279;font-size:9px;line-height:1.5}.operational-event-list small{color:#98a098;font-size:8px}
+@media(max-width:760px){.monitoring-inline-form{grid-template-columns:1fr}.monitoring-inline-form .secondary-button{margin:0;justify-self:start}.monitoring-columns{grid-template-columns:1fr}.performance-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.monitoring-job-top{align-items:flex-start;flex-direction:column}.monitoring-progress{gap:7px}}
+.inline-success{display:flex;align-items:center;gap:12px;margin:0 0 14px;padding:11px 14px;border:1px solid #cfe3d2;border-radius:10px;background:#f1f8f1;color:#3e6846;font-size:12px;line-height:1.5}.inline-success>.text-action{flex:none}

@@ -27,6 +27,24 @@ enum class AuthMode { SignIn, Register }
 class AuthViewModel(private val repository: AccountRepository = ApiRepository()) : ViewModel() {
     private val _state = MutableStateFlow(AuthUiState())
     val state: StateFlow<AuthUiState> = _state.asStateFlow()
+    private var sessionStore: SecureSessionStore? = null
+
+    fun restoreSession(store: SecureSessionStore) {
+        sessionStore = store
+        val token = store.read() ?: return
+        _state.update { it.copy(isLoading = true) }
+        viewModelScope.launch {
+            try {
+                val user = repository.currentUser(token)
+                _state.update { it.copy(isLoading = false, user = user, accessToken = token) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                store.clear()
+                _state.update { it.copy(isLoading = false, errorMessage = "Your saved session expired. Please sign in again.") }
+            }
+        }
+    }
 
     fun switchMode(mode: AuthMode) {
         _state.update { it.copy(mode = mode, errorMessage = null, message = null) }
@@ -66,6 +84,7 @@ class AuthViewModel(private val repository: AccountRepository = ApiRepository())
     }
 
     fun signOut() {
+        sessionStore?.clear()
         _state.value = AuthUiState()
     }
 
@@ -75,6 +94,7 @@ class AuthViewModel(private val repository: AccountRepository = ApiRepository())
             try {
                 val session = loginCall()
                 val user = repository.currentUser(session.accessToken)
+                runCatching { sessionStore?.save(session.accessToken) }
                 _state.update {
                     it.copy(isLoading = false, user = user, accessToken = session.accessToken, errorMessage = null)
                 }

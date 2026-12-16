@@ -82,7 +82,7 @@ class ApiRepository(private val service: ApiService = createApiService()) : Acco
     }
 }
 
-private suspend fun <T> callApi(block: suspend () -> T): T {
+internal suspend fun <T> callApi(block: suspend () -> T): T {
     try {
         return block()
     } catch (error: HttpException) {
@@ -95,11 +95,12 @@ private suspend fun <T> callApi(block: suspend () -> T): T {
     }
 }
 
-private fun createApiService(): ApiService {
+internal fun createRetrofit(): Retrofit {
     val baseUrl = com.autonomousml.engine.BuildConfig.API_BASE_URL.let { if (it.endsWith('/')) it else "$it/" }
     return Retrofit.Builder()
         .baseUrl(baseUrl)
         .addConverterFactory(GsonConverterFactory.create())
         .build()
-        .create(ApiService::class.java)
 }
+
+private fun createApiService(): ApiService = createRetrofit().create(ApiService::class.java)

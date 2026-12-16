@@ -17,6 +17,12 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    # This revision id exceeds Alembic's default alembic_version VARCHAR(32).
+    # Widen before Alembic records this revision so fresh PostgreSQL installs
+    # and databases upgrading from 0006 can advance safely.
+    version_columns = {column["name"]: column for column in sa.inspect(op.get_bind()).get_columns("alembic_version")}
+    if version_columns.get("version_num", {}).get("type") and getattr(version_columns["version_num"]["type"], "length", 0) < 64:
+        op.alter_column("alembic_version", "version_num", type_=sa.String(64), existing_type=version_columns["version_num"]["type"], nullable=False)
     # The column/FK may already exist in databases that were migrated from an
     # earlier copy of this migration with a different revision id. Inspecting
     # first keeps the upgrade safe for both fresh and previously-migrated DBs.
