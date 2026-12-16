@@ -31,7 +31,8 @@ services:
       DATABASE_URL: postgresql+psycopg://autonomous_ml:${POSTGRES_PASSWORD:-change-this-password}@db:5432/autonomous_ml
       UPLOAD_DIR: /data/uploads
       CORS_ORIGINS_RAW: http://localhost:5173,http://127.0.0.1:5173
-      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
+      # In Compose the API reaches the tracking service by its DNS name.
+      MLFLOW_TRACKING_URI: http://mlflow:5000
       MLFLOW_EXPERIMENT_PREFIX: ${MLFLOW_EXPERIMENT_PREFIX:-autonomous-ml}
     ports:
     - 8000:8000

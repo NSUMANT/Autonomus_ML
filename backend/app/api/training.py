@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
+import subprocess
+import sys
+import threading
 import time
 import traceback
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -34,12 +41,18 @@ from app.models import (
     PreprocessedDataset,
     ProblemType,
     TrainingJob,
+    User,
 )
 from app.schemas import RetrainingRequest, TrainingJobCreate, TrainingJobList, TrainingJobRead
 from ml_engine.training.engine import TrainingError, algorithms_for, train_candidate
 from ml_engine.training.mlflow_tracking import finish_run, start_run
 
 router = APIRouter(prefix="/training", tags=["training"])
+_worker_processes: dict[uuid.UUID, tuple[subprocess.Popen, str]] = {}
+_worker_processes_lock = threading.Lock()
+_training_launcher = ThreadPoolExecutor(
+    max_workers=max(1, settings.max_training_workers), thread_name_prefix="training-worker-launcher"
+)
 
 
 def _now() -> datetime:
@@ -76,6 +89,34 @@ def _get_owned_job(db, user_id: uuid.UUID, job_id: uuid.UUID) -> TrainingJob:
     return job
 
 
+def _lock_user_and_reject_active_job(db, user_id: uuid.UUID) -> None:
+    """Serialize submissions for a user and reject all active initial/retraining jobs.
+
+    PostgreSQL's row lock is held until the new job transaction commits, so two
+    simultaneous requests for the same user cannot both pass this check.
+    """
+    db.scalar(select(User).where(User.id == user_id).with_for_update())
+    jobs = list(db.scalars(
+        select(TrainingJob)
+        .where(
+            TrainingJob.user_id == user_id,
+            TrainingJob.status.in_((JobStatus.pending, JobStatus.running, JobStatus.cancelling)),
+        )
+        .order_by(TrainingJob.created_at.asc())
+    ))
+    if jobs:
+        active = [{"id": str(item.id), "status": getattr(item.status, "value", item.status)} for item in jobs]
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "Training already in progress. Complete or cancel the existing training job before starting a new one.",
+                "active_job_id": active[0]["id"],
+                "active_job_status": active[0]["status"],
+                "active_jobs": active,
+            },
+        )
+
+
 def _load_job_frame(db, job: TrainingJob) -> pd.DataFrame:
     if job.source_version_id is not None:
         version = db.scalar(
@@ -110,11 +151,14 @@ def run_training_job(job_id: uuid.UUID) -> None:
             select(TrainingJob)
             .where(TrainingJob.id == job_id)
             .options(selectinload(TrainingJob.experiments))
+            .with_for_update()
         )
         if job is None:
             return
 
-        if job.cancellation_requested:
+        if job.status in (JobStatus.completed, JobStatus.partially_completed, JobStatus.failed, JobStatus.cancelled):
+            return
+        if job.cancellation_requested or job.status == JobStatus.cancelling:
             job.status = JobStatus.cancelled
             job.completed_at = _now()
             job.progress_percentage = 0
@@ -221,6 +265,13 @@ def run_training_job(job_id: uuid.UUID) -> None:
             candidate_started_clock = time.monotonic()
             def record_stage(stage: str, seconds: float) -> None:
                 _candidate_event(db, job, experiment.algorithm, stage, seconds)
+                # Persist coarse, real execution-stage transitions as they
+                # happen; estimator internals remain indeterminate unless the
+                # estimator exposes actual iteration progress.
+                try:
+                    db.commit()
+                except Exception:
+                    db.rollback()
             try:
                 result = train_candidate(
                     frame,
@@ -289,7 +340,9 @@ def run_training_job(job_id: uuid.UUID) -> None:
                     _candidate_event(db, job, experiment.algorithm, "mlflow_logging_failed")
             experiment.completed_at = _now()
             experiment.execution_seconds = round(time.monotonic() - candidate_started_clock, 3)
-            job.progress_percentage = int(((index + 1) / total) * 100)
+            # Candidate-level progress may approach completion but must not
+            # claim 100% while job finalization/persistence is still running.
+            job.progress_percentage = min(99, int(((index + 1) / total) * 100))
             job.elapsed_seconds = round(time.monotonic() - started, 3)
             job.execution_logs = (job.execution_logs or []) + [{"time": _now().isoformat(), "message": f"{experiment.algorithm}: {getattr(experiment.status, 'value', experiment.status)}"}]
             _candidate_event(db, job, experiment.algorithm, "candidate_finished", experiment.execution_seconds)
@@ -322,7 +375,7 @@ def run_training_job(job_id: uuid.UUID) -> None:
                 recovered_candidate.completed_at = _now()
                 recovered_candidate.execution_seconds = round(time.monotonic() - candidate_started_clock, 3)
                 recovered_job.current_algorithm = None
-                recovered_job.progress_percentage = int(((index + 1) / total) * 100)
+                recovered_job.progress_percentage = min(99, int(((index + 1) / total) * 100))
                 recovered_job.elapsed_seconds = round(time.monotonic() - started, 3)
                 _candidate_event(db, recovered_job, recovered_candidate.algorithm, "database_persistence_failed")
                 recovered_job.execution_logs[-1]["traceback"] = failure_trace
@@ -336,7 +389,8 @@ def run_training_job(job_id: uuid.UUID) -> None:
         job.status = JobStatus.cancelled if cancelled else (JobStatus.partially_completed if completed and failed else JobStatus.completed if completed else JobStatus.failed)
         job.current_algorithm = None
         finished_attempts = sum(item.status in (JobStatus.completed, JobStatus.failed) for item in job.experiments)
-        job.progress_percentage = int(100 * finished_attempts / max(total, 1))
+        terminal_progress = int(100 * finished_attempts / max(total, 1))
+        job.progress_percentage = min(99, terminal_progress) if job.status == JobStatus.cancelled else terminal_progress
         job.elapsed_seconds = round(time.monotonic() - started, 3)
         if failed:
             job.error_message = (
@@ -421,6 +475,246 @@ def run_training_job(job_id: uuid.UUID) -> None:
         db.close()
 
 
+def _worker_command_matches(pid: int, token: str) -> bool:
+    """Confirm a persisted PID belongs to the worker for this training job."""
+    proc_cmdline = Path(f"/proc/{pid}/cmdline")
+    if proc_cmdline.exists():
+        try:
+            command = proc_cmdline.read_bytes().replace(b"\0", b" ").decode(errors="replace")
+            return "app.training_worker" in command and token in command
+        except OSError:
+            return False
+    try:
+        result = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True,
+                                text=True, timeout=1.0, check=False)
+        return result.returncode == 0 and "app.training_worker" in result.stdout and token in result.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _stop_worker(job_id: uuid.UUID, pid: int | None, token: str | None, timeout: float = 1.0) -> bool:
+    """Gracefully stop the job's process, escalating only that verified PID."""
+    if pid is None or not token:
+        return False
+    with _worker_processes_lock:
+        local = _worker_processes.get(job_id)
+    if local and local[1] == token and local[0].pid == pid:
+        process = local[0]
+        if process.poll() is not None:
+            return True
+        process.terminate()
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            try:
+                process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return False
+        return True
+
+    # A missing or reused PID cannot be signalled. The old worker is already gone.
+    if not _worker_command_matches(pid, token):
+        return True
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _worker_command_matches(pid, token):
+            return True
+        time.sleep(0.05)
+    if _worker_command_matches(pid, token):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return True
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _worker_command_matches(pid, token):
+            return True
+        time.sleep(0.05)
+    return not _worker_command_matches(pid, token)
+
+
+def _finish_cancelled_after_worker_stop(job_id: uuid.UUID) -> None:
+    db = database.SessionLocal()
+    try:
+        job = db.scalar(select(TrainingJob).where(TrainingJob.id == job_id)
+                        .options(selectinload(TrainingJob.experiments)).with_for_update())
+        if job is None or job.status not in (JobStatus.pending, JobStatus.running, JobStatus.cancelling):
+            return
+        for candidate in job.experiments:
+            if candidate.status not in (JobStatus.pending, JobStatus.running):
+                continue
+            candidate.status = JobStatus.cancelled
+            candidate.error_message = "Cancelled by user"
+            candidate.completed_at = _now()
+            candidate.metrics = {}
+            candidate.model_artifact_path = None
+            candidate.preprocessing_artifact_path = None
+            if candidate.mlflow_run_id:
+                try:
+                    from mlflow.tracking import MlflowClient
+                    MlflowClient(tracking_uri=settings.mlflow_tracking_uri).set_terminated(
+                        candidate.mlflow_run_id, status="KILLED")
+                except Exception:
+                    pass
+            candidate_dir = settings.upload_dir / "models" / str(job.user_id)
+            for suffix in (".joblib", "_preprocessing.joblib", "_evaluation.json", "_training_log.json"):
+                try:
+                    (candidate_dir / f"{candidate.id}{suffix}").unlink(missing_ok=True)
+                except OSError:
+                    pass
+        job.status = JobStatus.cancelled
+        job.completed_at = _now()
+        job.current_algorithm = None
+        job.error_message = None
+        job.execution_logs = normalize_json([*(job.execution_logs or []), {
+            "time": _now().isoformat(), "stage": "cancellation_confirmed",
+            "message": "Training worker stopped; unfinished candidates were marked cancelled.",
+        }])
+        event_type = "retraining_cancelled" if job.job_type == "retraining" else "training_cancelled"
+        add_event(db, user_id=job.user_id, event_type=event_type,
+                  title="Retraining cancelled" if job.job_type == "retraining" else "Training cancelled",
+                  description=f"Training job {job.id} was cancelled after its worker stopped.",
+                  status="cancelled", entity_type="training_job", entity_id=job.id,
+                  severity="warning", is_notification=True)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def _mark_worker_interrupted(job_id: uuid.UUID, message: str) -> None:
+    db = database.SessionLocal()
+    try:
+        job = db.scalar(select(TrainingJob).where(TrainingJob.id == job_id)
+                        .options(selectinload(TrainingJob.experiments)).with_for_update())
+        if job is None or job.status not in (JobStatus.pending, JobStatus.running, JobStatus.cancelling):
+            return
+        if job.status == JobStatus.cancelling or job.cancellation_requested:
+            db.rollback()
+            _finish_cancelled_after_worker_stop(job_id)
+            return
+        for candidate in job.experiments:
+            if candidate.status in (JobStatus.pending, JobStatus.running):
+                candidate.status = JobStatus.failed
+                candidate.error_message = message[:1000]
+                candidate.completed_at = _now()
+                candidate.metrics = {}
+                candidate.model_artifact_path = None
+                candidate.preprocessing_artifact_path = None
+        job.status = JobStatus.failed
+        job.error_message = message[:1000]
+        job.completed_at = _now()
+        job.current_algorithm = None
+        attempted = sum(item.status in (JobStatus.completed, JobStatus.failed) for item in job.experiments)
+        job.progress_percentage = int(100 * attempted / max(len(job.experiments), 1))
+        job.execution_logs = normalize_json([*(job.execution_logs or []), {
+            "time": _now().isoformat(), "stage": "worker_interrupted", "message": message[:1000],
+        }])
+        event_type = "retraining_failed" if job.job_type == "retraining" else "training_failed"
+        add_event(db, user_id=job.user_id, event_type=event_type,
+                  title="Retraining worker stopped" if job.job_type == "retraining" else "Training worker stopped",
+                  description=message[:1000], status="failed", entity_type="training_job",
+                  entity_id=job.id, severity="error", is_notification=True)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def recover_training_workers() -> None:
+    """Fail abandoned jobs after an API restart; never restart expensive work implicitly."""
+    with database.SessionLocal() as db:
+        rows = list(db.scalars(select(TrainingJob).where(
+            TrainingJob.status.in_((JobStatus.pending, JobStatus.running, JobStatus.cancelling))
+        )))
+        active = [(job.id, job.status, job.worker_pid, job.worker_token) for job in rows]
+    for job_id, current_status, pid, token in active:
+        if pid is not None and token and _worker_command_matches(pid, token):
+            continue
+        if current_status == JobStatus.cancelling:
+            _finish_cancelled_after_worker_stop(job_id)
+        else:
+            _mark_worker_interrupted(job_id, "Training worker was not running after backend recovery; the job was not restarted.")
+
+
+def start_training_worker(job_id: uuid.UUID) -> None:
+    """Bound worker slots and run each PostgreSQL training job in its own process."""
+    if database.engine.dialect.name == "sqlite":
+        run_training_job(job_id)
+        return
+    # Submitting to the bounded launcher keeps waiting jobs off the ASGI
+    # threadpool; at most max_training_workers can own child processes.
+    _training_launcher.submit(_launch_training_worker, job_id)
+
+
+def _launch_training_worker(job_id: uuid.UUID) -> None:
+    token = uuid.uuid4().hex
+    db = database.SessionLocal()
+    process = None
+    log_file = None
+    try:
+        job = db.scalar(select(TrainingJob).where(TrainingJob.id == job_id).with_for_update())
+        if job is None or job.status != JobStatus.pending or job.cancellation_requested:
+            return
+        log_dir = settings.upload_dir / "worker_logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = (log_dir / f"{job_id}.log").open("ab")
+        process = subprocess.Popen(
+            [sys.executable, "-m", "app.training_worker", "--job-id", str(job_id), "--worker-token", token],
+            cwd=Path(__file__).resolve().parents[2], stdin=subprocess.DEVNULL,
+            stdout=log_file, stderr=subprocess.STDOUT, close_fds=True, start_new_session=True,
+        )
+        job.worker_pid = process.pid
+        job.worker_token = token
+        db.commit()
+    except Exception as error:
+        db.rollback()
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        failed = db.get(TrainingJob, job_id)
+        if failed and failed.status in (JobStatus.pending, JobStatus.running):
+            failed.status = JobStatus.failed
+            failed.error_message = f"Could not start isolated training worker: {_error_text(error)}"
+            failed.completed_at = _now()
+            for candidate in failed.experiments:
+                if candidate.status == JobStatus.pending:
+                    candidate.status = JobStatus.failed
+                    candidate.error_message = failed.error_message
+                    candidate.completed_at = _now()
+            db.commit()
+        return
+    finally:
+        db.close()
+        if log_file is not None:
+            log_file.close()
+    if process is None:
+        return
+    with _worker_processes_lock:
+        _worker_processes[job_id] = (process, token)
+    try:
+        process.wait()
+        _mark_worker_interrupted(
+            job_id,
+            f"Training worker exited before persisting a terminal job result (exit code {process.returncode}).",
+        )
+    finally:
+        with _worker_processes_lock:
+            _worker_processes.pop(job_id, None)
+
+
 @router.get("/algorithms")
 def list_algorithms() -> dict[str, list[str]]:
     return {
@@ -436,6 +730,7 @@ def create_training_job(
     user: CurrentUser,
     db: DbSession,
 ) -> TrainingJob:
+    _lock_user_and_reject_active_job(db, user.id)
     dataset = get_owned_dataset(db, user.id, payload.dataset_id)
 
     if payload.version_id is not None:
@@ -497,7 +792,7 @@ def create_training_job(
     db.commit()
 
     job = _get_owned_job(db, user.id, job.id)
-    background_tasks.add_task(run_training_job, job.id)
+    background_tasks.add_task(start_training_worker, job.id)
     return job
 
 
@@ -510,6 +805,7 @@ def retrain_saved_model(
     db: DbSession,
 ) -> TrainingJob:
     """Create an operational retraining job from a saved model's source/config."""
+    _lock_user_and_reject_active_job(db, user.id)
     model = db.scalar(select(Model).where(Model.id == model_id, Model.user_id == user.id)
                       .options(selectinload(Model.versions)))
     if model is None:
@@ -586,7 +882,7 @@ def retrain_saved_model(
               status="pending", entity_type="training_job", entity_id=job.id)
     db.commit()
     job = _get_owned_job(db, user.id, job.id)
-    background_tasks.add_task(run_training_job, job.id)
+    background_tasks.add_task(start_training_worker, job.id)
     return job
 
 
@@ -656,11 +952,29 @@ def get_candidate_mlflow_run(candidate_id: uuid.UUID, user: CurrentUser, db: DbS
 
 @router.post("/jobs/{job_id}/cancel", response_model=TrainingJobRead)
 def cancel_training_job(job_id: uuid.UUID, user: CurrentUser, db: DbSession) -> TrainingJob:
-    job = _get_owned_job(db, user.id, job_id)
+    job = db.scalar(
+        select(TrainingJob)
+        .where(TrainingJob.id == job_id, TrainingJob.user_id == user.id)
+        .options(selectinload(TrainingJob.experiments))
+        .with_for_update()
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="Training job not found")
+    if job.status == JobStatus.cancelled:
+        return job
+    if job.status == JobStatus.cancelling:
+        worker_pid, worker_token = job.worker_pid, job.worker_token
+        db.rollback()
+        if worker_pid is not None and _stop_worker(job.id, worker_pid, worker_token):
+            _finish_cancelled_after_worker_stop(job.id)
+            db.expire_all()
+            return _get_owned_job(db, user.id, job.id)
+        return job
     if job.status not in (JobStatus.pending, JobStatus.running):
         raise HTTPException(status_code=409, detail=f"Cannot cancel a {getattr(job.status, 'value', job.status)} job")
     job.cancellation_requested = True
-    if job.status == JobStatus.pending:
+    spawned_worker = job.worker_pid is not None
+    if job.status == JobStatus.pending and not spawned_worker:
         job_type = "retraining" if job.job_type == "retraining" else "training"
         job.status = JobStatus.cancelled
         job.completed_at = _now()
@@ -675,5 +989,17 @@ def cancel_training_job(job_id: uuid.UUID, user: CurrentUser, db: DbSession) -> 
                   description=f"{job_type.title()} job {job.id} was cancelled before execution.",
                   status="cancelled", entity_type="training_job", entity_id=job.id,
                   severity="warning", is_notification=True)
+    else:
+        # Keep the job active until its worker confirms that execution stopped.
+        job.status = JobStatus.cancelling
+        job.error_message = None
+        job.execution_logs = normalize_json([*(job.execution_logs or []), {
+            "time": _now().isoformat(), "stage": "cancellation_requested",
+            "message": "Cancellation requested; waiting for the training worker to stop.",
+        }])
+    worker_pid, worker_token = job.worker_pid, job.worker_token
     db.commit()
+    if spawned_worker and _stop_worker(job.id, worker_pid, worker_token):
+        _finish_cancelled_after_worker_stop(job.id)
+        db.expire_all()
     return _get_owned_job(db, user.id, job.id)

@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     cors_origins_raw: str = "http://localhost:5173,http://127.0.0.1:5173"
     mlflow_tracking_uri: str | None = None
     mlflow_experiment_prefix: str = "autonomous-ml"
+    max_training_workers: int = 2
+    training_estimator_jobs: int = 1
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

@@ -1,117 +1,127 @@
 # Autonomous ML Engineer
 
-Shared MLOps workspace with a React + TypeScript web client, a Kotlin + Jetpack Compose Android client, and a FastAPI/PostgreSQL backend.
+Shared MLOps workspace: React + TypeScript web, Kotlin + Jetpack Compose Android, FastAPI backend, PostgreSQL, scikit-learn/XGBoost, and MLflow.
 
-## Backend and PostgreSQL (local development)
+## Prerequisites
 
-1. Start PostgreSQL and create a database owned by your local account, for example:
+- Docker Desktop or Docker Engine with the Compose plugin (recommended for the full stack).
+- For local development: Python 3.13, Node.js 20 with npm, PostgreSQL 17, and a JDK 17 installation.
+- For Android: Android Studio with Android SDK Platform 37 and an emulator or physical device. The checked-in Gradle wrapper uses Gradle 9.5.0; Android Gradle Plugin is 9.0.0.
+- Git and enough disk for uploaded CSVs, PostgreSQL, and model/MLflow artifacts.
 
-   ```bash
-   createdb autonomous_ml
-   ```
+Do not copy `.venv`, `node_modules`, `.gradle`, Android build outputs, or local `.env` files between computers. Install dependencies on the destination computer from the tracked manifests. The frontend uses `package-lock.json` with `npm ci`; backend Python requirements use bounded version ranges rather than a complete lockfile.
 
-2. Create and configure the backend environment file (do not commit it):
+## Fresh machine: Docker Compose
 
-   ```bash
-   cd backend
-   cp .env.example .env
-   ```
+Clone the repository, create a private environment file, and set a unique JWT secret and database password:
 
-   Set `DATABASE_URL` to your PostgreSQL connection string and replace `JWT_SECRET_KEY` with a random secret of at least 32 characters. For a local role using peer/trust authentication, for example: `postgresql+psycopg://YOUR_LOCAL_USER@localhost:5432/autonomous_ml`.
+```bash
+git clone <repository-url>
+cd AutonomusMl
+cp backend/.env.example backend/.env
+```
 
-3. Install dependencies, apply migrations, and run FastAPI:
+Edit `backend/.env`. Use a JWT secret with at least 32 characters and replace the PostgreSQL password. The `DATABASE_URL` value is overridden inside Compose to use the `db` service. Compose overrides `MLFLOW_TRACKING_URI` to `http://mlflow:5000`, while local backend development uses `http://localhost:5001`.
 
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   pip install -r requirements-dev.txt
-   alembic upgrade head
-   uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-   ```
+Start the services and apply database migrations (the API container applies migrations before starting):
 
-The interactive API documentation is at <http://localhost:8000/docs>.
+```bash
+docker compose --env-file backend/.env up -d --build
+docker compose --env-file backend/.env ps
+curl -fsS http://localhost:8000/
+curl -fsSI http://localhost:5173/
+```
 
-### Backend tests
+Open the web app at <http://localhost:5173>, FastAPI docs at <http://localhost:8000/docs>, and MLflow at <http://localhost:5001>. PostgreSQL application data, uploaded files, and MLflow artifacts use persistent named volumes. Keep `backend/.env` private and out of source control.
 
-After applying migrations, run backend unit and process-restart integration tests against the local PostgreSQL database:
+Useful operations:
+
+```bash
+docker compose --env-file backend/.env logs -f api
+docker compose --env-file backend/.env logs -f mlflow
+docker compose --env-file backend/.env down
+```
+
+`down` preserves named volumes. Do not use `docker compose down -v` unless you intentionally want to delete the databases and user artifacts.
+
+## Local development
+
+### Backend
+
+Start PostgreSQL 17 and create an application database. In `backend/`, create `.env` from `.env.example`, set `DATABASE_URL` for your PostgreSQL role, and set a private `JWT_SECRET_KEY`.
 
 ```bash
 cd backend
-DATABASE_URL="postgresql+psycopg://YOUR_LOCAL_USER@localhost:5432/autonomous_ml" \
-POSTGRES_TEST_DATABASE_URL="postgresql+psycopg://YOUR_LOCAL_USER@localhost:5432/autonomous_ml" \
-JWT_SECRET_KEY="your-local-secret-of-at-least-32-characters" \
-UPLOAD_DIR="./data/uploads" \
-.venv/bin/python -m pytest -q
+python3.13 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+alembic upgrade head
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-The integration test starts and stops FastAPI processes, checks cross-user dataset isolation, and confirms the owner can still list/download the original file after an API restart.
+The Alembic history upgrades existing supported databases without resetting them. On a fresh non-Compose database, create the database and role first. `UPLOAD_DIR` is a configurable storage root; the database stores portable storage keys rather than source-machine absolute paths.
 
-Uploaded CSV files are stored under `UPLOAD_DIR`; database rows store only a server-side storage key and metadata. The API supports registration/login/current user and user-owned dataset upload/list/detail/delete/download. Access tokens are bearer JWTs and expire after the configured interval.
+### Web
 
-### Docker Compose (provided, not verified in this environment)
-
-Docker is not installed in the development environment, so Compose has not been run or tested here. To use it on a Docker-enabled machine:
-
-```bash
-cp backend/.env.example backend/.env
-# Set a private JWT_SECRET_KEY and POSTGRES_PASSWORD in backend/.env
-docker compose --env-file backend/.env up --build
-```
-
-Compose defines persistent PostgreSQL and CSV-storage volumes. The API container runs Alembic migrations before starting Uvicorn.
-
-## Web client
+In another terminal:
 
 ```bash
 cd frontend
-npm install
+npm ci
 cp .env.example .env.local
 npm run dev
 ```
 
-The default API URL is `http://localhost:8000`. Sign up or sign in using the shared backend account; dataset records load from the authenticated API.
+The browser uses the same-origin `/api` path. `VITE_API_PROXY_TARGET` defaults to `http://localhost:8000` for host development; Compose sets it to `http://api:8000` inside its web container. Do not put a developer-specific host address in committed source.
 
-## Android client
+### Android
 
-Open the `android/` directory in Android Studio, start the `Medium_Phone_API_37.0` emulator, and run the `app` configuration. The default debug API URL targets the host through `10.0.2.2:8000`. Override it for another emulator/device with a Gradle property, e.g. `-PAPI_BASE_URL=http://192.168.1.10:8000/`. Release builds use a non-working placeholder URL unless you configure an HTTPS API URL with the same property. Access tokens are held in memory and require signing in again after a full app restart.
+Open `android/` in Android Studio, install the SDK platform and build tools for API 37, then run the `app` configuration. The debug default `http://10.0.2.2:8000/` targets a host backend from the standard Android emulator.
 
-For a command-line build, from `android/` run:
-
-```bash
-./gradlew testDebugUnitTest assembleDebug
-```
-
-## API outline
-
-- `POST /auth/register` — create a user; returns public user details.
-- `POST /auth/login` — return an access token and public user.
-- `GET /auth/me` — return the authenticated user.
-- `POST /datasets/upload` — multipart CSV upload; metadata only is returned.
-- `GET /datasets` — list only the authenticated user's dataset metadata; CSV rows are not included.
-- `GET /datasets/{dataset_id}` — retrieve owned dataset metadata.
-- `GET /datasets/{dataset_id}/file` — download the original CSV for visualization; ownership is enforced.
-- `DELETE /datasets/{dataset_id}` — delete the owned dataset and stored original.
-
-Training and candidate lifecycle endpoints are listed in FastAPI `/docs`. Each selected algorithm creates an application candidate record and, when MLflow is available, a corresponding MLflow run.
-
-## MLflow tracking (Docker Compose)
-
-The Compose stack includes an MLflow tracking server at <http://localhost:5001> (container port 5000). FastAPI uses the internal URI `http://mlflow:5000`; local backend processes can use `MLFLOW_TRACKING_URI=http://localhost:5001`. `MLFLOW_EXPERIMENT_PREFIX` controls the classification/regression experiment names.
-
-MLflow metadata is stored in the separate PostgreSQL database `mlflow_tracking`; application records and ownership remain in `autonomous_ml`. On a fresh PostgreSQL volume, `docker/postgres-init/01-create-mlflow-db.sh` creates the tracking database using the configured `POSTGRES_USER` and existing PostgreSQL credentials. The server's artifact directory is persisted in the `mlflow_artifacts` volume and served through MLflow's artifact proxy. PostgreSQL data remains in `postgres_data`.
-
-Start or rebuild the full stack with:
+For another emulator or a physical device, supply a reachable backend URL as a Gradle property. A physical device must use the development computer's reachable LAN address or a deployed HTTPS URL, and the host firewall must permit the API port:
 
 ```bash
-docker compose up -d --build
+cd android
+./gradlew testDebugUnitTest assembleDebug -PAPI_BASE_URL=http://192.168.1.20:8000/
 ```
 
-Each algorithm candidate is logged as its own MLflow run, tagged with the application training job, candidate, user, dataset/version, task, and target identifiers. Parameters, numeric evaluation metrics, fitted pipeline/preprocessor artifacts, and evaluation JSON are logged. Tracking failures are added to the job execution log and do not invalidate successfully persisted application training results. MLflow runs are not saved application models; users must still explicitly save candidates in Pipeline. MLflow run details are available through ownership-checked `GET /training/jobs/{job_id}/mlflow` and `GET /training/candidates/{candidate_id}/mlflow` routes.
+Replace the example LAN address with the computer's current address. Release builds default to a deliberately invalid placeholder; configure an HTTPS `API_BASE_URL` before building a release. Android and web sign in to the same backend account.
 
-For an existing PostgreSQL Docker volume, the init script does not run again automatically. Create the isolated database once using an administrative PostgreSQL connection before starting MLflow:
+## Backend tests and schema checks
 
-```sql
-CREATE DATABASE mlflow_tracking OWNER autonomous_ml;
+Run backend tests from `backend/` after configuring `.env` and applying migrations:
+
+```bash
+.venv/bin/python -m pytest -q
+alembic current
+alembic check
 ```
 
-Do not put database passwords in source files. Configure `POSTGRES_PASSWORD` in the deployment environment and keep `.env` files private.
+The default unit-test fixture uses in-memory SQLite. PostgreSQL is required to verify transactional submission locking, concurrent requests, PostgreSQL enum migrations, and deployment behavior. The process-restart test also requires a disposable PostgreSQL test database configured with `POSTGRES_TEST_DATABASE_URL`.
+
+Training jobs run in bounded isolated Python worker processes when PostgreSQL is used. The API persists the worker PID and a unique process token, verifies the process identity before signalling it, waits for termination, and escalates from graceful termination to forced termination after a bounded timeout. SQLite is retained as a synchronous test path and does not exercise subprocess cancellation.
+
+## Dataset, model, and MLflow state transfer
+
+Copying source code alone does **not** transfer user accounts, PostgreSQL records, datasets, saved model files, or MLflow experiment history. Back up all of these as one consistent transfer set. Stop writes/training while taking the backups.
+
+For Compose, dump both databases using the configured PostgreSQL role, and archive the two storage volumes:
+
+```bash
+docker compose --env-file backend/.env exec -T db pg_dump -U autonomous_ml -Fc autonomous_ml > autonomous_ml.dump
+docker compose --env-file backend/.env exec -T db pg_dump -U autonomous_ml -Fc mlflow_tracking > mlflow_tracking.dump
+docker run --rm -v autonomusml_dataset_files:/data:ro -v "$PWD:/backup" alpine tar -czf /backup/dataset_files.tar.gz -C /data .
+docker run --rm -v autonomusml_mlflow_artifacts:/data:ro -v "$PWD:/backup" alpine tar -czf /backup/mlflow_artifacts.tar.gz -C /data .
+```
+
+Compose volume names can be prefixed with the project name. Check actual names with `docker volume ls` and substitute them above. Store backups encrypted with access controls; they contain private datasets and model outputs.
+
+Restore into a compatible deployment by creating the databases, restoring each custom-format dump with `pg_restore`, and extracting each archive into its matching persistent volume before starting the API/MLflow services. Keep the application database and uploaded/model files from the same backup point. Apply newer Alembic migrations after restoring an older supported snapshot. Never load model artifacts from an untrusted source.
+
+Serialized scikit-learn/XGBoost pipelines should be restored with compatible Python, scikit-learn, XGBoost, NumPy, and joblib versions. Pickle/joblib formats are not guaranteed portable across library versions or CPU architectures; preserve the environment manifest and validate restored models before serving predictions.
+
+## MLflow details
+
+Compose runs MLflow at <http://localhost:5001> and uses `http://mlflow:5000` for API-to-tracking traffic. MLflow metadata uses the separate `mlflow_tracking` PostgreSQL database; artifacts live in the persistent `mlflow_artifacts` volume. On a fresh PostgreSQL volume, the init script creates the tracking database. On an already initialized volume, init scripts do not rerun; provision the tracking database administratively before starting MLflow if it is missing.
+
+MLflow runs are tracking records, not application saved models. Users explicitly save a completed candidate into Models; retraining saves create new versions and preserve older versions. MLflow outages do not invalidate an application candidate that was successfully persisted.

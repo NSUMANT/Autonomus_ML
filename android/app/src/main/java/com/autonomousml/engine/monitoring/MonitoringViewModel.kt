@@ -7,6 +7,8 @@ import com.autonomousml.engine.data.remote.CandidateComparisonDto
 import com.autonomousml.engine.data.remote.DriftReportDto
 import com.autonomousml.engine.data.remote.MonitoringJobDto
 import com.autonomousml.engine.data.remote.MonitoringRepository
+import com.autonomousml.engine.data.remote.ModelPredictionSchemaDto
+import com.autonomousml.engine.data.remote.PredictionResponseDto
 import com.autonomousml.engine.data.remote.OperationalEventDto
 import com.autonomousml.engine.data.remote.PreprocessingJobDto
 import com.autonomousml.engine.data.remote.RetrainingRequestDto
@@ -33,6 +35,8 @@ data class MonitoringUiState(
     val activity: List<OperationalEventDto> = emptyList(),
     val driftReports: List<DriftReportDto> = emptyList(),
     val comparisons: Map<String, CandidateComparisonDto> = emptyMap(),
+    val predictionSchema: ModelPredictionSchemaDto? = null,
+    val predictionResult: PredictionResponseDto? = null,
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val loaded: Boolean = false,
@@ -44,7 +48,7 @@ data class MonitoringUiState(
     val sessionExpired: Boolean = false,
     val apiConnected: Boolean? = null,
 ) {
-    val activeJobCount: Int get() = jobs.count { it.status.lowercase() in setOf("queued", "pending", "running") }
+    val activeJobCount: Int get() = jobs.count { it.status.lowercase() in setOf("queued", "pending", "running", "cancelling") }
     val completedJobCount: Int get() = jobs.count { it.status.lowercase() == "completed" } + preprocessingJobs.count { it.status.lowercase() == "completed" }
     val failedJobCount: Int get() = jobs.count { it.status.lowercase() in setOf("failed", "partially_completed") } + preprocessingJobs.count { it.status.lowercase() == "failed" }
     val activePreprocessingJobCount: Int get() = preprocessingJobs.count { it.status.lowercase() in setOf("queued", "pending", "running") }
@@ -210,6 +214,19 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
         val comparison = repository.compareJob(token, jobId)
         _state.update { it.copy(comparisons = it.comparisons + (jobId to comparison)) }
     }
+
+    fun openPrediction(token: String, modelId: String) = action("prediction-schema") {
+        _state.update { it.copy(predictionSchema = null, predictionResult = null) }
+        val schema = repository.predictionSchema(token, modelId)
+        _state.update { it.copy(predictionSchema = schema) }
+    }
+
+    fun runPrediction(token: String, modelId: String, row: Map<String, Any>) = action("prediction") {
+        val result = repository.predict(token, modelId, row)
+        _state.update { it.copy(predictionResult = result) }
+    }
+
+    fun closePrediction() = _state.update { it.copy(predictionSchema = null, predictionResult = null, actionError = null) }
 
     private fun action(actionName: String, block: suspend () -> Unit) {
         if (_state.value.activeAction != null) return

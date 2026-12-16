@@ -36,6 +36,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import LabelEncoder, OneHotEncoder, StandardScaler
 from sklearn.svm import SVC, SVR
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
+from app.core.config import settings
 
 try:  # XGBoost is optional at import time so a missing wheel is reported per candidate.
     from xgboost import XGBClassifier, XGBRegressor
@@ -103,7 +104,7 @@ def _build_estimator(problem_type: str, algorithm: str, random_state: int):
             return DecisionTreeClassifier(random_state=random_state)
         if algorithm == "Random Forest":
             return RandomForestClassifier(
-                n_estimators=200, random_state=random_state, n_jobs=-1
+                n_estimators=200, random_state=random_state, n_jobs=settings.training_estimator_jobs
             )
         if algorithm == "XGBoost":
             if XGBClassifier is None:
@@ -115,7 +116,7 @@ def _build_estimator(problem_type: str, algorithm: str, random_state: int):
                 subsample=0.9,
                 colsample_bytree=0.9,
                 random_state=random_state,
-                n_jobs=-1,
+                n_jobs=settings.training_estimator_jobs,
                 eval_metric="logloss",
             )
         if algorithm == "Support Vector Machine":
@@ -127,7 +128,7 @@ def _build_estimator(problem_type: str, algorithm: str, random_state: int):
             return DecisionTreeRegressor(random_state=random_state)
         if algorithm == "Random Forest Regressor":
             return RandomForestRegressor(
-                n_estimators=200, random_state=random_state, n_jobs=-1
+                n_estimators=200, random_state=random_state, n_jobs=settings.training_estimator_jobs
             )
         if algorithm == "XGBoost Regressor":
             if XGBRegressor is None:
@@ -139,7 +140,7 @@ def _build_estimator(problem_type: str, algorithm: str, random_state: int):
                 subsample=0.9,
                 colsample_bytree=0.9,
                 random_state=random_state,
-                n_jobs=-1,
+                n_jobs=settings.training_estimator_jobs,
                 eval_metric="rmse",
             )
         if algorithm == "Support Vector Regressor":

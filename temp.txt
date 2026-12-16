@@ -27,3 +27,5 @@ docker compose --env-file backend/.env up --build -d
 
 # Run in the foreground instead (Ctrl+C to stop)
 docker compose --env-file backend/.env up --build
+
+

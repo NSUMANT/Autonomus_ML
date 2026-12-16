@@ -282,6 +282,9 @@ def test_pending_job_cancellation_persists_terminal_candidate_state(client: Test
     assert cancelled.status_code == 200, cancelled.text
     assert cancelled.json()["status"] == "cancelled"
     assert cancelled.json()["progress_percentage"] == 0
+    repeated = client.post(f"/training/jobs/{job_id}/cancel", headers={"Authorization": f"Bearer {token}"})
+    assert repeated.status_code == 200
+    assert repeated.json()["status"] == "cancelled"
     runner(uuid.UUID(job_id))
     with database.SessionLocal() as db:
         job = db.scalar(select(TrainingJob).where(TrainingJob.id == uuid.UUID(job_id)))
@@ -289,6 +292,125 @@ def test_pending_job_cancellation_persists_terminal_candidate_state(client: Test
         assert job.status == JobStatus.cancelled
         assert job.progress_percentage == 0
         assert all(candidate.status == JobStatus.cancelled for candidate in job.experiments)
+
+
+def test_active_training_submission_is_rejected_with_structured_job_details(client: TestClient, register_and_login, monkeypatch):
+    from app.api import training as training_api
+
+    monkeypatch.setattr(training_api, "run_training_job", lambda _job_id: None)
+    token, _ = register_and_login("single-active", "single-active@example.com")
+    dataset_id = _upload(client, token, "single-active.csv")
+    first = _create_job(client, token, dataset_id, algorithms=["Decision Tree"])
+    assert first.status_code == 201, first.text
+
+    second = _create_job(client, token, dataset_id, algorithms=["Logistic Regression"])
+    assert second.status_code == 409, second.text
+    detail = second.json()["detail"]
+    assert detail["active_job_id"] == first.json()["id"]
+    assert detail["active_job_status"] == "pending"
+    assert detail["active_jobs"] == [{"id": first.json()["id"], "status": "pending"}]
+
+    monitoring = client.get("/training/jobs", headers={"Authorization": f"Bearer {token}"})
+    assert [item["id"] for item in monitoring.json()["items"]] == [first.json()["id"]]
+
+
+def test_running_cancellation_stays_active_and_is_idempotent(client: TestClient, register_and_login, monkeypatch):
+    from app.api import training as training_api
+    from app.core import database
+    from app.models import JobStatus, TrainingJob
+    from sqlalchemy import select
+    import uuid
+
+    monkeypatch.setattr(training_api, "run_training_job", lambda _job_id: None)
+    token, _ = register_and_login("cancelling-state", "cancelling-state@example.com")
+    dataset_id = _upload(client, token, "cancelling-state.csv")
+    created = _create_job(client, token, dataset_id, algorithms=["Decision Tree"])
+    job_id = uuid.UUID(created.json()["id"])
+    with database.SessionLocal() as db:
+        job = db.scalar(select(TrainingJob).where(TrainingJob.id == job_id))
+        job.status = JobStatus.running
+        db.commit()
+
+    first_cancel = client.post(f"/training/jobs/{job_id}/cancel", headers={"Authorization": f"Bearer {token}"})
+    assert first_cancel.status_code == 200
+    assert first_cancel.json()["status"] == "cancelling"
+    assert first_cancel.json()["progress_percentage"] == 0
+
+    second_cancel = client.post(f"/training/jobs/{job_id}/cancel", headers={"Authorization": f"Bearer {token}"})
+    assert second_cancel.status_code == 200
+    assert second_cancel.json()["status"] == "cancelling"
+
+    blocked = _create_job(client, token, dataset_id, algorithms=["Decision Tree"])
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"]["active_job_status"] == "cancelling"
+
+
+def test_cancellation_terminates_only_the_owned_worker_process(client: TestClient, register_and_login, monkeypatch):
+    import subprocess
+    import sys
+    import uuid
+    from sqlalchemy import select
+    from app.api import training as training_api
+    from app.core import database
+    from app.models import JobStatus, TrainingJob
+
+    monkeypatch.setattr(training_api, "run_training_job", lambda _job_id: None)
+    token, _ = register_and_login("worker-cancel", "worker-cancel@example.com")
+    dataset_id = _upload(client, token, "worker-cancel.csv")
+    created = _create_job(client, token, dataset_id, algorithms=["Decision Tree"])
+    job_id = uuid.UUID(created.json()["id"])
+    worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    token_id = "unit-worker-identity"
+    try:
+        with database.SessionLocal() as db:
+            job = db.scalar(select(TrainingJob).where(TrainingJob.id == job_id))
+            job.status = JobStatus.running
+            job.worker_pid = worker.pid
+            job.worker_token = token_id
+            db.commit()
+        processes = dict(training_api._worker_processes)
+        processes[job_id] = (worker, token_id)
+        monkeypatch.setattr(training_api, "_worker_processes", processes)
+        cancelled = client.post(f"/training/jobs/{job_id}/cancel", headers={"Authorization": f"Bearer {token}"})
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "cancelled"
+        assert worker.poll() is not None
+        assert unrelated.poll() is None
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait()
+        if unrelated.poll() is None:
+            unrelated.terminate()
+            unrelated.wait(timeout=3)
+
+
+def test_worker_recovery_marks_missing_worker_failed_without_restart(client: TestClient, register_and_login, monkeypatch):
+    import uuid
+    from sqlalchemy import select
+    from app.api import training as training_api
+    from app.core import database
+    from app.models import JobStatus, TrainingJob
+
+    monkeypatch.setattr(training_api, "run_training_job", lambda _job_id: None)
+    token, _ = register_and_login("worker-recovery", "worker-recovery@example.com")
+    dataset_id = _upload(client, token, "worker-recovery.csv")
+    created = _create_job(client, token, dataset_id, algorithms=["Decision Tree"])
+    job_id = uuid.UUID(created.json()["id"])
+    with database.SessionLocal() as db:
+        job = db.scalar(select(TrainingJob).where(TrainingJob.id == job_id))
+        job.status = JobStatus.running
+        job.worker_pid = 2**30
+        job.worker_token = "previous-process-instance"
+        db.commit()
+
+    training_api.recover_training_workers()
+
+    detail = client.get(f"/training/jobs/{job_id}", headers={"Authorization": f"Bearer {token}"}).json()
+    assert detail["status"] == "failed"
+    assert "was not running after backend recovery" in detail["error_message"]
+    assert detail["experiments"][0]["status"] == "failed"
 
 
 def test_svm_classification_and_regression_train_save_and_predict(client: TestClient, register_and_login):

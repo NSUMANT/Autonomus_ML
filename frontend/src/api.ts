@@ -165,6 +165,7 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly kind: ApiErrorKind = status === 0 ? 'network' : 'http',
+    readonly detail?: unknown,
   ) {
     super(message)
     this.name = 'ApiError'
@@ -254,12 +255,18 @@ async function request<T>(path: string, options: RequestInit = {}, token?: strin
   const response = await fetchWithTimeout(target, { ...options, headers })
   if (!response.ok) {
     let message = `Request failed (${response.status}${response.statusText ? ` ${response.statusText}` : ''})`
+    let detail: unknown
     try {
-      const body = await response.json() as { detail?: string | Array<{ msg?: string }> }
+      const body = await response.json() as { detail?: unknown }
+      detail = body.detail
       if (typeof body.detail === 'string') message = body.detail
-      else if (Array.isArray(body.detail)) message = body.detail.map((entry) => entry.msg).filter(Boolean).join(', ') || message
+      else if (Array.isArray(body.detail)) message = body.detail.map((entry) => (entry as {msg?: string}).msg).filter(Boolean).join(', ') || message
+      else if (body.detail && typeof body.detail === 'object') {
+        const detail = body.detail as {message?: unknown}
+        if (typeof detail.message === 'string') message = detail.message
+      }
     } catch { /* A non-JSON error response keeps the status message. */ }
-    throw new ApiError(`${message} (${target})`, response.status, 'http')
+    throw new ApiError(`${message} (${target})`, response.status, 'http', detail)
   }
   if (response.status === 204) return undefined as T
   try {

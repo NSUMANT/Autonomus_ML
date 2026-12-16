@@ -91,6 +91,42 @@ data class SavedModelDto(
 
 data class SavedModelListDto(val items: List<SavedModelDto> = emptyList(), val count: Int = 0)
 
+data class ModelFeatureDto(
+    val name: String,
+    val type: String,
+    val required: Boolean = true,
+    val categories: List<String> = emptyList(),
+    @SerializedName("allow_custom") val allowCustom: Boolean = false,
+)
+
+data class ModelPredictionSchemaDto(
+    @SerializedName("model_id") val modelId: String,
+    @SerializedName("model_name") val modelName: String,
+    val algorithm: String,
+    val version: Int,
+    @SerializedName("problem_type") val problemType: String,
+    @SerializedName("target_column") val targetColumn: String? = null,
+    @SerializedName("dataset_name") val datasetName: String,
+    val features: List<ModelFeatureDto> = emptyList(),
+)
+
+data class PredictionRequestDto(val rows: List<Map<String, Any>>)
+data class PredictionProbabilityDto(
+    @SerializedName("class_label") val classLabel: JsonElement,
+    val probability: Double,
+)
+data class PredictionResponseDto(
+    @SerializedName("model_id") val modelId: String,
+    @SerializedName("model_name") val modelName: String,
+    val algorithm: String,
+    @SerializedName("problem_type") val problemType: String,
+    val version: Int,
+    val predictions: List<JsonElement> = emptyList(),
+    @SerializedName("predicted_label") val predictedLabel: JsonElement? = null,
+    @SerializedName("probability_pairs") val probabilityPairs: List<List<PredictionProbabilityDto>>? = null,
+    val warnings: List<Map<String, JsonElement>> = emptyList(),
+)
+
 data class OperationalEventDto(
     val id: String,
     @SerializedName("event_type") val eventType: String,
@@ -220,6 +256,13 @@ interface MonitoringApiService {
     @POST("training/jobs/{job_id}/cancel") suspend fun cancelJob(@Header("Authorization") authorization: String, @Path("job_id") jobId: String): MonitoringJobDto
     @GET("training/jobs/{job_id}/comparison") suspend fun compareJob(@Header("Authorization") authorization: String, @Path("job_id") jobId: String): CandidateComparisonDto
     @GET("models") suspend fun models(@Header("Authorization") authorization: String): SavedModelListDto
+    @GET("models/{model_id}/prediction-schema") suspend fun predictionSchema(
+        @Header("Authorization") authorization: String, @Path("model_id") modelId: String,
+    ): ModelPredictionSchemaDto
+    @POST("models/{model_id}/predict") suspend fun predict(
+        @Header("Authorization") authorization: String, @Path("model_id") modelId: String,
+        @Body request: PredictionRequestDto,
+    ): PredictionResponseDto
     @GET("datasets") suspend fun datasets(@Header("Authorization") authorization: String): DatasetListDto
     @GET("preprocessing/jobs") suspend fun preprocessingJobs(@Header("Authorization") authorization: String): PreprocessingJobListDto
     @GET("training/algorithms") suspend fun algorithms(@Header("Authorization") authorization: String): TrainingAlgorithmsDto
@@ -314,6 +357,10 @@ open class MonitoringRepository(private val service: MonitoringApiService = crea
     suspend fun clearJobHistory(token: String) = callApi { service.clearJobHistory(auth(token)) }
     suspend fun cancelJob(token: String, jobId: String) = callApi { service.cancelJob(auth(token), jobId) }
     suspend fun compareJob(token: String, jobId: String) = callApi { service.compareJob(auth(token), jobId) }
+    suspend fun predictionSchema(token: String, modelId: String) = callApi { service.predictionSchema(auth(token), modelId) }
+    suspend fun predict(token: String, modelId: String, row: Map<String, Any>) = callApi {
+        service.predict(auth(token), modelId, PredictionRequestDto(listOf(row)))
+    }
 }
 
 private fun createMonitoringApiService(): MonitoringApiService = createRetrofit()

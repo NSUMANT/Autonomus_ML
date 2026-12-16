@@ -109,12 +109,17 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
                 job.experiments.forEach { candidate ->
                     Text("${candidate.algorithm}: ${candidate.status}${candidate.metrics.entries.take(3).joinToString(prefix = if (candidate.metrics.isEmpty()) "" else " · ") { (k, v) -> "$k ${v.asString()}" }}", style = MaterialTheme.typography.bodySmall, color = Palette.Ink)
                 }
-                if (job.status.lowercase() in setOf("pending", "queued", "running")) TextButton(onClick = { jobToCancel = job }) { Text("Request cancellation") }
+                if (job.status.lowercase() in setOf("pending", "queued", "running", "cancelling")) TextButton(enabled = state.activeAction == null, onClick = { jobToCancel = job }) { Text(if (job.status.lowercase() == "cancelling") "Retry cancellation" else "Request cancellation") }
+                if (job.status.lowercase() == "cancelling") Text("Cancelling…", style = MaterialTheme.typography.labelMedium)
                 if (job.experiments.any { it.status == "completed" }) TextButton(onClick = { vm.compareJob(token, job.id) }) { Text("Compare candidates") }
                 state.comparisons[job.id]?.let { comparison ->
                     Text("${comparison.primaryMetric} · ${comparison.direction}", fontWeight = FontWeight.Medium)
-                    comparison.candidates.filter { it.status == "completed" }.forEach { candidate ->
-                        TextButton(enabled = job.jobType == "retraining" && job.sourceModelId != null && state.activeAction == null,
+                    comparison.candidates.forEach { candidate ->
+                        Text("${candidate.algorithm} · ${candidate.status}${if (candidate.id == comparison.recommendedCandidateId) " · Recommended" else ""}", fontWeight = FontWeight.Medium)
+                        if (candidate.metrics.isNotEmpty()) Text(candidate.metrics.entries.joinToString(" · ") { (key, value) -> "$key ${value}" }, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                        candidate.executionSeconds?.let { Text("Training duration: ${"%.2f".format(it)}s", style = MaterialTheme.typography.bodySmall, color = Palette.Muted) }
+                        candidate.errorMessage?.let { Notice(it, true) }
+                        if (candidate.status == "completed") TextButton(enabled = job.jobType == "retraining" && job.sourceModelId != null && state.activeAction == null,
                             onClick = { candidateToSave = job to candidate.id }) {
                             Text(if (job.jobType == "retraining") "Save ${candidate.algorithm} as new version" else "Initial candidate · save in web Pipeline")
                         }
@@ -191,6 +196,7 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
 
 @Composable private fun ModelsPage(state: com.autonomousml.engine.monitoring.MonitoringUiState, token: String, vm: MonitoringViewModel) {
     var retrainingModel by remember { mutableStateOf<SavedModelDto?>(null) }
+    var predictionModel by remember { mutableStateOf<SavedModelDto?>(null) }
     Page("Saved models", "Versions are shared with the web application")
     TextButton(onClick = { vm.refresh(token) }) { Text("Refresh models") }
     ErrorPanel(state.error, state.partialErrors, state.isLoading, state.isRefreshing) { vm.refresh(token) }
@@ -202,12 +208,11 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
                 Text("${model.problemType} · ${state.datasets.firstOrNull { it.id == model.sourceDatasetId }?.name ?: "source dataset"}", color = Palette.Muted)
                 Text("${model.versions.size} version(s)", color = Palette.DeepGreen)
                 model.versions.maxByOrNull { it.versionNumber }?.let { Text("Latest saved version: v${it.versionNumber}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted) }
+                TextButton(enabled = state.activeAction == null, onClick = { predictionModel = model; vm.openPrediction(token, model.id) }) { Text("Run prediction") }
                 model.versions.sortedByDescending { it.versionNumber }.forEach { version ->
                     HorizontalDivider()
                     Text("v${version.versionNumber} · ${version.algorithm} · ${version.createdAt}", fontWeight = FontWeight.Medium, color = Palette.Ink)
                     Text(version.metrics.entries.joinToString(" · ") { (key, value) -> "$key: ${value.asString()}" }.ifBlank { "No metrics recorded" }, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-                    Text("Source candidate: ${version.experimentId}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-                    if (version.trainingParameters.isNotEmpty()) Text("Training settings: ${version.trainingParameters.entries.joinToString(" · ") { (key, value) -> "$key ${value.asString()}" }}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
                     val datasetIds = state.datasets.filter { it.id != model.sourceDatasetId }.map { it.id }
                     var selectedDataset by remember(model.id) { mutableStateOf(datasetIds.firstOrNull().orEmpty()) }
                     if (datasetIds.isNotEmpty()) {
@@ -261,6 +266,86 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
             },
             dismissButton = { TextButton(onClick = { retrainingModel = null }) { Text("Cancel") } },
         )
+    }
+    predictionModel?.let { model ->
+        var values by remember(model.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+        var inputError by remember(model.id) { mutableStateOf<String?>(null) }
+        val schema = state.predictionSchema
+        AlertDialog(
+            onDismissRequest = { predictionModel = null; vm.closePrediction() },
+            title = { Text("Run prediction · ${model.name}") },
+            text = {
+                Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when {
+                        state.activeAction == "prediction-schema" -> Text("Loading saved model feature schema…")
+                        schema == null -> Text(state.actionError ?: "The saved model feature schema is unavailable.", color = Palette.Error)
+                        else -> {
+                            Text("${schema.algorithm} · v${schema.version} · ${schema.problemType}", color = Palette.Muted)
+                            schema.features.forEach { feature ->
+                                OutlinedTextField(
+                                    value = values[feature.name].orEmpty(),
+                                    onValueChange = { raw -> values = values + (feature.name to raw); inputError = null },
+                                    label = { Text(feature.name) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    when {
+                                        feature.type == "number" -> "Enter a finite number"
+                                        feature.type == "boolean" -> "Enter true or false"
+                                        feature.categories.isNotEmpty() -> "Known categories: ${feature.categories.joinToString()}. Unknown categories follow the saved model's encoder."
+                                        else -> "Enter a text value"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Palette.Muted,
+                                )
+                            }
+                            inputError?.let { Notice(it, true) }
+                            state.actionError?.let { Notice(it, true) }
+                            state.predictionResult?.let { result ->
+                                HorizontalDivider()
+                                val firstPrediction = result.predictedLabel ?: result.predictions.firstOrNull()
+                                Text("Prediction: ${firstPrediction?.toString()?.trim('"') ?: "Unavailable"}", fontWeight = FontWeight.SemiBold, color = Palette.Ink)
+                                Text("${result.modelName} · ${result.algorithm} · v${result.version}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                                result.probabilityPairs?.firstOrNull()?.forEach { pair ->
+                                    Text("${pair.classLabel.toString().trim('"')}: ${"%.1f".format(pair.probability * 100)}%", style = MaterialTheme.typography.bodySmall, color = Palette.Ink)
+                                }
+                                if (!result.probabilityPairs.isNullOrEmpty()) Text("Probabilities are model confidence estimates, not guarantees of correctness.", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                                result.warnings.forEach { warning -> warning["message"]?.asString()?.let { Notice(it) } }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = schema != null && state.activeAction == null, onClick = {
+                    try {
+                        val row = predictionInputRow(requireNotNull(schema), values)
+                        inputError = null
+                        vm.runPrediction(token, model.id, row)
+                    } catch (error: IllegalArgumentException) { inputError = error.message }
+                }) { Text(if (state.activeAction == "prediction") "Predicting…" else "Run prediction") }
+            },
+            dismissButton = { TextButton(onClick = { predictionModel = null; vm.closePrediction() }) { Text("Close") } },
+        )
+    }
+}
+
+private fun predictionInputRow(schema: ModelPredictionSchemaDto, values: Map<String, String>): Map<String, Any> {
+    return schema.features.associate { feature ->
+        val raw = values[feature.name]?.trim().orEmpty()
+        require(!feature.required || raw.isNotEmpty()) { "${feature.name} is required." }
+        val value: Any = when (feature.type) {
+            "number" -> raw.toDoubleOrNull()?.takeIf { it.isFinite() }
+                ?: throw IllegalArgumentException("${feature.name} must be a finite number.")
+            "boolean" -> when (raw.lowercase()) {
+                "true" -> true
+                "false" -> false
+                else -> throw IllegalArgumentException("${feature.name} must be true or false.")
+            }
+            else -> raw
+        }
+        feature.name to value
     }
 }
 

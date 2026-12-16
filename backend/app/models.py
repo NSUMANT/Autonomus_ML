@@ -10,7 +10,7 @@ from app.core.database import Base
 from app.core.json_safety import StrictJSON
 
 problem_type_enum = Enum("classification", "regression", name="problem_type_enum")
-job_status_enum = Enum("pending", "running", "completed", "partially_completed", "failed", "cancelled", name="job_status_enum")
+job_status_enum = Enum("pending", "running", "cancelling", "completed", "partially_completed", "failed", "cancelled", name="job_status_enum")
 
 
 class User(Base):
@@ -74,6 +74,7 @@ class ProblemType(str, enum.Enum):
 class JobStatus(str, enum.Enum):
     pending = "pending"
     running = "running"
+    cancelling = "cancelling"
     completed = "completed"
     failed = "failed"
     partially_completed = "partially_completed"
@@ -115,6 +116,8 @@ class TrainingJob(Base):
     current_algorithm: Mapped[str | None] = mapped_column(String(100), nullable=True)
     execution_logs: Mapped[list[dict[str, Any]]] = mapped_column(StrictJSON, nullable=False, default=list)
     cancellation_requested: Mapped[bool] = mapped_column(default=False, nullable=False)
+    worker_pid: Mapped[int | None] = mapped_column(nullable=True)
+    worker_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
     elapsed_seconds: Mapped[float | None] = mapped_column(nullable=True)
     job_type: Mapped[str] = mapped_column(String(20), nullable=False, default="initial", server_default="initial")
     source_model_id: Mapped[uuid.UUID | None] = mapped_column(
