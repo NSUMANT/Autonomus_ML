@@ -4,428 +4,375 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.ui.platform.LocalContext
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import com.autonomousml.engine.data.remote.*
+import com.autonomousml.engine.monitoring.MonitoringUiState
 import com.autonomousml.engine.monitoring.MonitoringViewModel
 import com.autonomousml.engine.monitoring.displayJobStatus
+import com.autonomousml.engine.monitoring.isActiveTrainingStatus
 import com.autonomousml.engine.ui.theme.Palette
+import com.autonomousml.engine.notifications.TrainingNotifications
 
-private enum class WorkspaceTab(val label: String, val glyph: String) {
-    Home("Home", "⌂"), Monitoring("Monitor", "⌁"), Models("Models", "▣"), Alerts("Alerts", "♧"), Profile("Profile", "●")
+private enum class WorkspaceTab(val title: String, val glyph: String) {
+    Home("Home", "⌂"), Models("Models", "▣"), Training("Training", "◷"), Notifications("Notifications", "♧")
 }
 
 @Composable
 fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
+                    initialJobId: String? = null, initialNotificationId: String? = null,
                     monitoringViewModel: MonitoringViewModel = viewModel()) {
-    var selectedTab by rememberSaveable { mutableStateOf(WorkspaceTab.Home) }
+    var tab by rememberSaveable { mutableStateOf(if (initialJobId != null) WorkspaceTab.Training else WorkspaceTab.Home) }
+    var showAccount by rememberSaveable { mutableStateOf(false) }
     val state by monitoringViewModel.state.collectAsStateWithLifecycle()
-    DisposableEffect(accessToken) { onDispose { monitoringViewModel.clear() } }
-    LaunchedEffect(accessToken) { monitoringViewModel.startPolling(accessToken) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        TrainingNotifications.ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    LaunchedEffect(state.loaded, state.notifications) { TrainingNotifications.notifyNewEvents(context, state.notifications, state.loaded) }
+    LaunchedEffect(initialJobId, initialNotificationId, accessToken) {
+        if (initialJobId != null) {
+            tab = WorkspaceTab.Training
+            monitoringViewModel.focusJob(initialJobId)
+            initialNotificationId?.let { id ->
+                TrainingNotifications.dismiss(context, id)
+                monitoringViewModel.markRead(accessToken, id)
+            }
+        }
+    }
+    DisposableEffect(accessToken, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) monitoringViewModel.startPolling(accessToken)
+            if (event == Lifecycle.Event.ON_STOP) monitoringViewModel.stopPolling()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) monitoringViewModel.startPolling(accessToken)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer); monitoringViewModel.clear() }
+    }
     LaunchedEffect(state.sessionExpired) { if (state.sessionExpired) onSignOut() }
     Scaffold(containerColor = Palette.Background, bottomBar = {
         NavigationBar(containerColor = Palette.Surface) {
-            WorkspaceTab.entries.forEach { tab ->
-                NavigationBarItem(selectedTab == tab, { selectedTab = tab },
-                    icon = { Text(tab.glyph) }, label = { Text(tab.label) },
-                    alwaysShowLabel = false)
+            WorkspaceTab.entries.forEach { item ->
+                NavigationBarItem(selected = tab == item, onClick = { tab = item },
+                    icon = { Text(item.glyph) }, label = { Text(item.title) }, alwaysShowLabel = true)
             }
         }
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp, vertical = 14.dp)) {
-            when (selectedTab) {
-                WorkspaceTab.Home -> HomePage(user, state, { monitoringViewModel.refresh(accessToken) })
-                WorkspaceTab.Monitoring -> MonitoringPage(state, accessToken, monitoringViewModel)
-                WorkspaceTab.Models -> ModelsPage(state, accessToken, monitoringViewModel)
-                WorkspaceTab.Alerts -> AlertsPage(state, accessToken, monitoringViewModel)
-                WorkspaceTab.Profile -> ProfilePage(user, onSignOut)
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Autonomous ML", style = MaterialTheme.typography.titleLarge, color = Palette.DeepGreen, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                when (state.apiConnected) {
+                    true -> Text("Backend connected", style = MaterialTheme.typography.labelSmall, color = Palette.DeepGreen, modifier = Modifier.padding(top = 12.dp))
+                    false -> Text("Backend unavailable", style = MaterialTheme.typography.labelSmall, color = Palette.Error, modifier = Modifier.padding(top = 12.dp))
+                    null -> Unit
+                }
+                TextButton(onClick = { showAccount = true }) { Text("Account") }
+            }
+            when (tab) {
+                WorkspaceTab.Home -> HomePage(user, state, refresh = { monitoringViewModel.refresh(accessToken) },
+                    showModels = { tab = WorkspaceTab.Models }, showTraining = { tab = WorkspaceTab.Training })
+                WorkspaceTab.Models -> ModelsPage(state, accessToken, monitoringViewModel) { tab = WorkspaceTab.Training }
+                WorkspaceTab.Training -> TrainingPage(state, accessToken, monitoringViewModel)
+                WorkspaceTab.Notifications -> NotificationsPage(state, accessToken, monitoringViewModel) { event ->
+                    monitoringViewModel.focusJob(event.entityId); tab = WorkspaceTab.Training
+                }
             }
         }
     }
+    if (showAccount) AlertDialog(onDismissRequest = { showAccount = false }, title = { Text("Account settings") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(user.username, fontWeight = FontWeight.SemiBold); Text(user.email, color = Palette.Muted) } },
+        confirmButton = { TextButton(onClick = { showAccount = false; onSignOut() }) { Text("Sign out") } },
+        dismissButton = { TextButton(onClick = { showAccount = false }) { Text("Close") } })
 }
 
-@Composable private fun HomePage(user: UserDto, state: com.autonomousml.engine.monitoring.MonitoringUiState, refresh: () -> Unit) {
-    Page("Welcome, ${user.username}", "Shared workspace overview")
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        StatCard("Datasets", state.datasets.size.toString(), Modifier.weight(1f))
+@Composable private fun HomePage(user: UserDto, state: MonitoringUiState, refresh: () -> Unit, showModels: () -> Unit, showTraining: () -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Page("Welcome, ${user.username}", "Your models and training activity")
+    ErrorPanel(state, refresh)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         StatCard("Saved models", state.models.size.toString(), Modifier.weight(1f))
-        StatCard("Active jobs", state.activeJobCount.toString(), Modifier.weight(1f))
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        StatCard("Unread alerts", state.unreadCount.toString(), Modifier.weight(1f))
-        StatCard("Completed jobs", state.completedJobCount.toString(), Modifier.weight(1f))
-        StatCard("Failed jobs", state.failedJobCount.toString(), Modifier.weight(1f))
-    }
-    InfoCard {
-        Text("API connectivity · ${when (state.apiConnected) { true -> "Connected"; false -> "Unavailable"; null -> "Checking…" }}", fontWeight = FontWeight.SemiBold, color = if (state.apiConnected == false) Palette.Error else Palette.DeepGreen)
-        Text("Database health is not exposed by the backend health API.", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-    }
-    ErrorPanel(state.error, state.partialErrors, state.isLoading, state.isRefreshing, refresh)
-    Text("Recent activity", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Palette.Ink)
-    ContentList(state.activity.take(8).map { "${it.title}\n${it.description}\n${it.createdAt}" }, "Activity appears here as jobs and monitoring events are recorded.")
-    Text("Datasets", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Palette.Ink)
-    ContentList(state.datasets.take(8).map { "${it.name} · ${it.rowCount} rows · ${it.columnCount} columns" }, "No datasets in this account yet.")
-}
-
-@Composable private fun MonitoringPage(state: com.autonomousml.engine.monitoring.MonitoringUiState, token: String, vm: MonitoringViewModel) {
-    var jobToCancel by remember { mutableStateOf<MonitoringJobDto?>(null) }
-    var candidateToSave by remember { mutableStateOf<Pair<MonitoringJobDto, String>?>(null) }
-    var confirmClearJobs by remember { mutableStateOf(false) }
-    var confirmClearActivity by remember { mutableStateOf(false) }
-    Page("System Monitoring", "Jobs, retraining, drift, and operational history")
-    InfoCard {
-        Text("Platform status · ${when (state.apiConnected) { true -> "API connected"; false -> "API unavailable"; null -> "Checking connection" }}", fontWeight = FontWeight.SemiBold, color = if (state.apiConnected == false) Palette.Error else Palette.DeepGreen)
-        Text("${state.activeJobCount} active training/retraining · ${state.activePreprocessingJobCount} active preprocessing · ${state.completedJobCount} completed · ${state.failedJobCount} failed", color = Palette.Muted)
-        Text("Database health is not exposed by the backend.", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+        StatCard("Active training", state.activeJobCount.toString(), Modifier.weight(1f))
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = { vm.refresh(token) }) { Text(if (state.isRefreshing) "Refreshing…" else "Refresh") }
-        TextButton(enabled = state.clearableJobCount > 0 && state.activeAction == null, onClick = { confirmClearJobs = true }) { Text("Clear finished") }
-        if (state.activity.isNotEmpty()) TextButton(onClick = { confirmClearActivity = true }) { Text("Clear activity") }
+        StatCard("Completed", state.completedJobCount.toString(), Modifier.weight(1f))
+        StatCard("Failed", state.failedJobCount.toString(), Modifier.weight(1f))
     }
-    ErrorPanel(state.error, state.partialErrors, state.isLoading, state.isRefreshing) { vm.refresh(token) }
-    state.actionError?.let { Notice(it, true) }
-    state.message?.let { Notice(it) }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
-        if (state.jobs.isEmpty() && !state.isLoading) item { EmptyCard("No training jobs", "Training and retraining jobs from the shared backend will appear here.") }
-        items(state.jobs, key = { it.id }) { job ->
-            InfoCard {
-                Text("${if (job.jobType == "retraining") "Retraining" else "Training"} · ${displayJobStatus(job.status)}", fontWeight = FontWeight.SemiBold, color = Palette.Ink)
-                Text("${job.problemType} · ${job.algorithms.joinToString()} · ${job.progressPercentage}%", color = Palette.Muted)
-                LinearProgressIndicator(progress = { (job.progressPercentage.coerceIn(0, 100) / 100f) }, modifier = Modifier.fillMaxWidth())
-                Text("Started: ${job.startedAt ?: job.createdAt}${job.completedAt?.let { " · Finished: $it" } ?: ""}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-                job.currentAlgorithm?.let { Text("Current: $it", color = Palette.DeepGreen) }
-                job.errorMessage?.let { Notice(it, true) }
-                Text("${job.experiments.size} candidates · ${job.elapsedSeconds?.toInt() ?: 0}s", color = Palette.Muted)
-                job.experiments.forEach { candidate ->
-                    Text("${candidate.algorithm}: ${candidate.status}${candidate.metrics.entries.take(3).joinToString(prefix = if (candidate.metrics.isEmpty()) "" else " · ") { (k, v) -> "$k ${v.asString()}" }}", style = MaterialTheme.typography.bodySmall, color = Palette.Ink)
-                }
-                if (job.status.lowercase() in setOf("pending", "queued", "running", "cancelling")) TextButton(enabled = state.activeAction == null, onClick = { jobToCancel = job }) { Text(if (job.status.lowercase() == "cancelling") "Retry cancellation" else "Request cancellation") }
-                if (job.status.lowercase() == "cancelling") Text("Cancelling…", style = MaterialTheme.typography.labelMedium)
-                if (job.experiments.any { it.status == "completed" }) TextButton(onClick = { vm.compareJob(token, job.id) }) { Text("Compare candidates") }
-                state.comparisons[job.id]?.let { comparison ->
-                    Text("${comparison.primaryMetric} · ${comparison.direction}", fontWeight = FontWeight.Medium)
-                    comparison.candidates.forEach { candidate ->
-                        Text("${candidate.algorithm} · ${candidate.status}${if (candidate.id == comparison.recommendedCandidateId) " · Recommended" else ""}", fontWeight = FontWeight.Medium)
-                        if (candidate.metrics.isNotEmpty()) Text(candidate.metrics.entries.joinToString(" · ") { (key, value) -> "$key ${value}" }, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-                        candidate.executionSeconds?.let { Text("Training duration: ${"%.2f".format(it)}s", style = MaterialTheme.typography.bodySmall, color = Palette.Muted) }
-                        candidate.errorMessage?.let { Notice(it, true) }
-                        if (candidate.status == "completed") TextButton(enabled = job.jobType == "retraining" && job.sourceModelId != null && state.activeAction == null,
-                            onClick = { candidateToSave = job to candidate.id }) {
-                            Text(if (job.jobType == "retraining") "Save ${candidate.algorithm} as new version" else "Initial candidate · save in web Pipeline")
-                        }
-                    }
-                }
-            }
-        }
-        item { Text("Preprocessing jobs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Palette.Ink) }
-        if (state.preprocessingJobs.isEmpty() && !state.isLoading) item { EmptyCard("No preprocessing jobs", "Preprocessing job status from the shared backend will appear here.") }
-        items(state.preprocessingJobs, key = { "preprocessing-${it.id}" }) { job ->
-            InfoCard {
-                Text("Preprocessing · ${displayJobStatus(job.status)} · ${job.mode}", fontWeight = FontWeight.SemiBold, color = Palette.Ink)
-                Text("${state.datasets.firstOrNull { it.id == job.datasetId }?.name ?: "Dataset"} · ${job.progressPercentage}%", color = Palette.Muted)
-                LinearProgressIndicator(progress = { job.progressPercentage.coerceIn(0, 100) / 100f }, modifier = Modifier.fillMaxWidth())
-                job.currentOperation?.let { Text("Current operation: $it", color = Palette.DeepGreen) }
-                Text("Started: ${job.startTime}${job.endTime?.let { " · Finished: $it" } ?: ""}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-                job.errorDetails?.let { Notice(it, true) }
-                job.resultingDatasetVersionId?.let { Text("Result version: $it", style = MaterialTheme.typography.bodySmall, color = Palette.Muted) }
-            }
-        }
-        item { Text("Drift reports", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Palette.Ink) }
-        items(state.driftReports, key = { it.id }) { report ->
-            InfoCard {
-                Text("${report.severity.uppercase()} · ${report.status.replace('_', ' ')}", fontWeight = FontWeight.SemiBold, color = Palette.Ink)
-                Text("${report.result.driftedFeatureCount}/${report.result.evaluatedFeatureCount} features drifted · ${report.result.referenceRows} reference / ${report.result.currentRows} current rows", color = Palette.Muted)
-                Text("Model: ${state.models.firstOrNull { it.id == report.modelId }?.name ?: report.modelId} · ${report.createdAt}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-                report.result.compatibility?.let { compatibility ->
-                    Text(compatibility.message ?: "Schema compatible: ${compatibility.compatible}", color = if (compatibility.compatible) Palette.DeepGreen else Palette.Error)
-                    compatibility.missingFeatures.takeIf { it.isNotEmpty() }?.let { Text("Missing: ${it.joinToString()}", color = Palette.Error) }
-                    compatibility.additionalFeatures.takeIf { it.isNotEmpty() }?.let { Text("Additional: ${it.joinToString()}", color = Palette.Error) }
-                    compatibility.incompatibleFeatures.forEach { Text("${it.feature}: expected ${it.expected}, received ${it.received} (${it.source})", style = MaterialTheme.typography.bodySmall, color = Palette.Error) }
-                }
-                report.result.features.forEach { feature ->
-                    Text("${feature.feature} · ${feature.method} · ${if (feature.drifted == null) "not evaluated" else if (feature.drifted) "drift detected" else "no drift"}${feature.pValue?.let { " · p=${"%.4g".format(it)}" } ?: ""}", style = MaterialTheme.typography.bodySmall, color = if (feature.drifted == true) Palette.Error else Palette.Ink)
-                    feature.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Palette.Muted) }
-                }
-                report.result.modelPredictionDrift?.let { prediction ->
-                    Text("Prediction distribution · ${prediction.method ?: "unavailable"} · ${prediction.message ?: if (prediction.drifted == true) "drift detected" else if (prediction.drifted == false) "no drift" else "not evaluated"}", style = MaterialTheme.typography.bodySmall, color = if (prediction.drifted == true) Palette.Error else Palette.Ink)
-                    prediction.pValue?.let { Text("p=${"%.4g".format(it)}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted) }
-                }
-                report.result.limitations?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Palette.Muted) }
-            }
-        }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = showModels, modifier = Modifier.weight(1f)) { Text("Saved models") }
+        OutlinedButton(onClick = showTraining, modifier = Modifier.weight(1f)) { Text("Training activity") }
     }
-    if (confirmClearJobs) AlertDialog(
-        onDismissRequest = { confirmClearJobs = false },
-        title = { Text("Clear finished jobs?") },
-        text = { Text("This hides ${state.clearableJobCount} terminal job(s) from Monitoring. Training history and saved models are retained.") },
-        confirmButton = { TextButton(onClick = { confirmClearJobs = false; vm.clearJobs(token) }) { Text("Clear") } },
-        dismissButton = { TextButton(onClick = { confirmClearJobs = false }) { Text("Cancel") } },
-    )
-    if (confirmClearActivity) AlertDialog(
-        onDismissRequest = { confirmClearActivity = false },
-        title = { Text("Clear operational activity?") },
-        text = { Text("This hides activity records from this monitoring view. Jobs and notifications remain available.") },
-        confirmButton = { TextButton(onClick = { confirmClearActivity = false; vm.clearActivity(token) }) { Text("Clear activity") } },
-        dismissButton = { TextButton(onClick = { confirmClearActivity = false }) { Text("Cancel") } },
-    )
-    jobToCancel?.let { job -> AlertDialog(
-        onDismissRequest = { jobToCancel = null },
-        title = { Text("Request job cancellation?") },
-        text = { Text("Cancellation stops this ${if (job.jobType == "retraining") "retraining" else "training"} job if it has not reached a terminal state.") },
-        confirmButton = { TextButton(onClick = { jobToCancel = null; vm.cancelJob(token, job.id) }) { Text("Request cancellation") } },
-        dismissButton = { TextButton(onClick = { jobToCancel = null }) { Text("Keep running") } },
-    ) }
-    candidateToSave?.let { (job, candidateId) -> AlertDialog(
-        onDismissRequest = { candidateToSave = null },
-        title = { Text("Save candidate as a new version?") },
-        text = { Text("This adds a new version to the saved model and keeps prior versions available.") },
-        confirmButton = { TextButton(onClick = { candidateToSave = null; vm.saveCandidate(token, job, candidateId) }) { Text("Save version") } },
-        dismissButton = { TextButton(onClick = { candidateToSave = null }) { Text("Cancel") } },
-    ) }
+    val active = state.jobs.firstOrNull { isActiveTrainingStatus(it.status) }
+    if (active != null) InfoCard {
+        Text("Current training · ${displayJobStatus(active.status)}", fontWeight = FontWeight.SemiBold)
+        Text(active.currentAlgorithm ?: active.algorithms.joinToString(), color = Palette.Muted)
+        if (active.progressPercentage in 1..100) LinearProgressIndicator(progress = { active.progressPercentage / 100f }, modifier = Modifier.fillMaxWidth())
+        else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        Text(if (active.progressPercentage > 0) "${active.progressPercentage}%" else "${active.currentAlgorithm ?: "Training in progress"}", style = MaterialTheme.typography.bodySmall)
+    }
+    Text("Recent training", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    val recent = state.jobs.take(5)
+    if (recent.isEmpty() && !state.isLoading) EmptyCard("No training activity", "Training jobs started from web or Android appear here.")
+    recent.forEach { job -> InfoCard {
+        Text(job.currentAlgorithm ?: job.algorithms.joinToString().ifBlank { "Training pipeline" }, fontWeight = FontWeight.SemiBold)
+        Text("${displayJobStatus(job.status)} · ${job.createdAt}", color = Palette.Muted, style = MaterialTheme.typography.bodySmall)
+    } }
+    }
 }
 
-@Composable private fun ModelsPage(state: com.autonomousml.engine.monitoring.MonitoringUiState, token: String, vm: MonitoringViewModel) {
-    var retrainingModel by remember { mutableStateOf<SavedModelDto?>(null) }
-    var predictionModel by remember { mutableStateOf<SavedModelDto?>(null) }
-    Page("Saved models", "Versions are shared with the web application")
-    TextButton(onClick = { vm.refresh(token) }) { Text("Refresh models") }
-    ErrorPanel(state.error, state.partialErrors, state.isLoading, state.isRefreshing) { vm.refresh(token) }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
-        if (state.models.isEmpty() && !state.isLoading) item { EmptyCard("No saved models", "Save a candidate from Pipeline or System Monitoring to add it here.") }
+@Composable private fun ModelsPage(state: MonitoringUiState, token: String, vm: MonitoringViewModel, openTraining: () -> Unit) {
+    var retrainModel by remember { mutableStateOf<SavedModelDto?>(null) }
+    var predictModel by remember { mutableStateOf<SavedModelDto?>(null) }
+    LaunchedEffect(state.message) {
+        if (state.message?.startsWith("Retraining job ") == true) {
+            retrainModel = null
+            vm.dismissMessage()
+            openTraining()
+        }
+    }
+    LaunchedEffect(token) { vm.refreshModels(token) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Column(Modifier.weight(1f)) {
+            Text("Saved models", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Palette.DeepGreen)
+            Text("Models shared with your web workspace", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+        }
+        TextButton(enabled = !state.modelsRefreshing, onClick = { vm.refreshModels(token) }) {
+            if (state.modelsRefreshing || state.isRefreshing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("↻")
+            Spacer(Modifier.width(5.dp)); Text("Refresh")
+        }
+    }
+    state.modelsError?.let { Column { Notice(it, true); TextButton(onClick = { vm.refreshModels(token) }) { Text("Retry") } } }
+    ErrorPanel(state) { vm.refresh(token) }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
+        if (state.models.isEmpty() && !state.modelsRefreshing && state.modelsError == null) item { EmptyCard("No saved models", "Save a completed candidate in the web Pipeline to see it here.") }
         items(state.models, key = { it.id }) { model ->
             InfoCard {
-                Text(model.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Palette.Ink)
-                Text("${model.problemType} · ${state.datasets.firstOrNull { it.id == model.sourceDatasetId }?.name ?: "source dataset"}", color = Palette.Muted)
-                Text("${model.versions.size} version(s)", color = Palette.DeepGreen)
-                model.versions.maxByOrNull { it.versionNumber }?.let { Text("Latest saved version: v${it.versionNumber}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted) }
-                TextButton(enabled = state.activeAction == null, onClick = { predictionModel = model; vm.openPrediction(token, model.id) }) { Text("Run prediction") }
-                model.versions.sortedByDescending { it.versionNumber }.forEach { version ->
-                    HorizontalDivider()
-                    Text("v${version.versionNumber} · ${version.algorithm} · ${version.createdAt}", fontWeight = FontWeight.Medium, color = Palette.Ink)
-                    Text(version.metrics.entries.joinToString(" · ") { (key, value) -> "$key: ${value.asString()}" }.ifBlank { "No metrics recorded" }, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-                    val datasetIds = state.datasets.filter { it.id != model.sourceDatasetId }.map { it.id }
-                    var selectedDataset by remember(model.id) { mutableStateOf(datasetIds.firstOrNull().orEmpty()) }
-                    if (datasetIds.isNotEmpty()) {
-                        var expanded by remember(model.id) { mutableStateOf(false) }
-                        Box {
-                            OutlinedButton(onClick = { expanded = true }) { Text(state.datasets.firstOrNull { it.id == selectedDataset }?.name ?: "Select comparison dataset") }
-                            DropdownMenu(expanded, { expanded = false }) {
-                                state.datasets.filter { it.id != model.sourceDatasetId }.forEach { dataset ->
-                                    DropdownMenuItem(text = { Text(dataset.name) }, onClick = { selectedDataset = dataset.id; expanded = false })
-                                }
-                            }
-                        }
-                        TextButton(enabled = state.activeAction == null, onClick = { vm.assessDrift(token, model.id, selectedDataset) }) { Text("Assess drift") }
-                    }
-                    TextButton(enabled = state.activeAction == null, onClick = { retrainingModel = model }) { Text("Retrain model") }
+                Text(readableModelName(model.name), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("${model.versions.lastOrNull()?.algorithm ?: "Model"} · ${model.problemType}", color = Palette.Muted)
+                Text("${state.datasets.firstOrNull { it.id == model.sourceDatasetId }?.name ?: "Source dataset"} · ${model.versions.size} version(s)", color = Palette.Muted, style = MaterialTheme.typography.bodySmall)
+                model.versions.maxByOrNull { it.versionNumber }?.let { version ->
+                    Text("v${version.versionNumber} · ${version.createdAt}", style = MaterialTheme.typography.bodySmall)
+                    val keys = if (model.problemType.equals("classification", true)) listOf("accuracy", "f1") else listOf("rmse", "r2")
+                    Text(keys.joinToString(" · ") { key -> "$key ${formatModelMetric(version.metrics[key], key == "accuracy" || key == "f1")}" }, color = Palette.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(enabled = state.activeAction == null, onClick = { predictModel = model; vm.openPrediction(token, model.id) }) { Text("Run prediction") }
+                    TextButton(enabled = state.activeAction == null, onClick = { retrainModel = model }) { Text("Retrain") }
                 }
             }
         }
     }
-    retrainingModel?.let { model ->
+    retrainModel?.let { model ->
         val latest = model.versions.maxByOrNull { it.versionNumber }
-        val available = if (model.problemType.lowercase() == "classification") state.algorithms.classification else state.algorithms.regression
+        val available = if (model.problemType.equals("classification", true)) state.algorithms.classification else state.algorithms.regression
         val initial = latest?.algorithm?.takeIf { it in available } ?: available.firstOrNull()
-        var selected by remember(model.id) { mutableStateOf((initial?.let(::setOf) ?: emptySet())) }
-        var testSize by remember(model.id) { mutableFloatStateOf(0.2f) }
-        AlertDialog(
-            onDismissRequest = { retrainingModel = null },
-            title = { Text("Retrain ${model.name}") },
-            text = {
-                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("The backend reuses the saved dataset version, target, and preprocessing configuration.", color = Palette.Muted)
-                    Text("Algorithms", fontWeight = FontWeight.SemiBold)
-                    available.forEach { algorithm ->
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Checkbox(checked = algorithm in selected, onCheckedChange = { checked ->
-                                selected = if (checked) selected + algorithm else selected - algorithm
-                            })
-                            Text(algorithm)
-                        }
-                    }
-                    Text("Test split: ${(testSize * 100).toInt()}%", fontWeight = FontWeight.Medium)
-                    Slider(value = testSize, onValueChange = { testSize = it }, valueRange = 0.1f..0.5f, steps = 3)
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = selected.isNotEmpty() && state.activeAction == null, onClick = {
-                    vm.startRetraining(token, model, RetrainingRequestDto(selected.toList(), testSize.toDouble(), 42,
-                        preprocessingEnabled = null))
-                    retrainingModel = null
-                }) { Text("Start retraining") }
-            },
-            dismissButton = { TextButton(onClick = { retrainingModel = null }) { Text("Cancel") } },
-        )
+        var selected by remember(model.id) { mutableStateOf(initial?.let(::setOf) ?: emptySet()) }
+        AlertDialog(onDismissRequest = { retrainModel = null }, title = { Text("Retrain ${readableModelName(model.name)}") },
+            text = { Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                Text("The backend will reuse the saved dataset, target, preprocessing settings, and training defaults.", color = Palette.Muted)
+                if (available.isEmpty()) Text("Training options are unavailable. Retry after reconnecting.", color = Palette.Error)
+                available.forEach { algorithm -> Row {
+                    Checkbox(checked = algorithm in selected, onCheckedChange = { checked -> selected = if (checked) selected + algorithm else selected - algorithm })
+                    Text(algorithm, modifier = Modifier.padding(top = 12.dp))
+                } }
+                state.actionError?.let { Notice(it, true) }
+            } },
+            confirmButton = { TextButton(enabled = selected.isNotEmpty() && state.activeAction == null, onClick = {
+                vm.startRetraining(token, model, RetrainingRequestDto(selected.toList(), testSize = latest?.trainingParameters?.get("test_size")?.takeIf { it.isJsonPrimitive }?.asDouble ?: 0.2,
+                    randomState = latest?.trainingParameters?.get("random_state")?.takeIf { it.isJsonPrimitive }?.asInt ?: 42, preprocessingEnabled = null))
+            }) { Text(if (state.activeAction == "retraining") "Starting…" else "Start retraining") } },
+            dismissButton = { TextButton(onClick = { retrainModel = null }) { Text("Cancel") } })
     }
-    predictionModel?.let { model ->
-        var values by remember(model.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
-        var inputError by remember(model.id) { mutableStateOf<String?>(null) }
-        val schema = state.predictionSchema
-        AlertDialog(
-            onDismissRequest = { predictionModel = null; vm.closePrediction() },
-            title = { Text("Run prediction · ${model.name}") },
-            text = {
-                Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    when {
-                        state.activeAction == "prediction-schema" -> Text("Loading saved model feature schema…")
-                        schema == null -> Text(state.actionError ?: "The saved model feature schema is unavailable.", color = Palette.Error)
-                        else -> {
-                            Text("${schema.algorithm} · v${schema.version} · ${schema.problemType}", color = Palette.Muted)
-                            schema.features.forEach { feature ->
-                                OutlinedTextField(
-                                    value = values[feature.name].orEmpty(),
-                                    onValueChange = { raw -> values = values + (feature.name to raw); inputError = null },
-                                    label = { Text(feature.name) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Text(
-                                    when {
-                                        feature.type == "number" -> "Enter a finite number"
-                                        feature.type == "boolean" -> "Enter true or false"
-                                        feature.categories.isNotEmpty() -> "Known categories: ${feature.categories.joinToString()}. Unknown categories follow the saved model's encoder."
-                                        else -> "Enter a text value"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Palette.Muted,
-                                )
-                            }
-                            inputError?.let { Notice(it, true) }
-                            state.actionError?.let { Notice(it, true) }
-                            state.predictionResult?.let { result ->
-                                HorizontalDivider()
-                                val firstPrediction = result.predictedLabel ?: result.predictions.firstOrNull()
-                                Text("Prediction: ${firstPrediction?.toString()?.trim('"') ?: "Unavailable"}", fontWeight = FontWeight.SemiBold, color = Palette.Ink)
-                                Text("${result.modelName} · ${result.algorithm} · v${result.version}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-                                result.probabilityPairs?.firstOrNull()?.forEach { pair ->
-                                    Text("${pair.classLabel.toString().trim('"')}: ${"%.1f".format(pair.probability * 100)}%", style = MaterialTheme.typography.bodySmall, color = Palette.Ink)
-                                }
-                                if (!result.probabilityPairs.isNullOrEmpty()) Text("Probabilities are model confidence estimates, not guarantees of correctness.", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-                                result.warnings.forEach { warning -> warning["message"]?.asString()?.let { Notice(it) } }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = schema != null && state.activeAction == null, onClick = {
-                    try {
-                        val row = predictionInputRow(requireNotNull(schema), values)
-                        inputError = null
-                        vm.runPrediction(token, model.id, row)
-                    } catch (error: IllegalArgumentException) { inputError = error.message }
-                }) { Text(if (state.activeAction == "prediction") "Predicting…" else "Run prediction") }
-            },
-            dismissButton = { TextButton(onClick = { predictionModel = null; vm.closePrediction() }) { Text("Close") } },
-        )
-    }
+    predictModel?.let { model -> PredictionDialog(model, state, token, vm) { predictModel = null } }
 }
 
-private fun predictionInputRow(schema: ModelPredictionSchemaDto, values: Map<String, String>): Map<String, Any> {
-    return schema.features.associate { feature ->
-        val raw = values[feature.name]?.trim().orEmpty()
-        require(!feature.required || raw.isNotEmpty()) { "${feature.name} is required." }
-        val value: Any = when (feature.type) {
-            "number" -> raw.toDoubleOrNull()?.takeIf { it.isFinite() }
-                ?: throw IllegalArgumentException("${feature.name} must be a finite number.")
-            "boolean" -> when (raw.lowercase()) {
-                "true" -> true
-                "false" -> false
-                else -> throw IllegalArgumentException("${feature.name} must be true or false.")
+@Composable private fun PredictionDialog(model: SavedModelDto, state: MonitoringUiState, token: String, vm: MonitoringViewModel, close: () -> Unit) {
+    var values by remember(model.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var inputError by remember(model.id) { mutableStateOf<String?>(null) }
+    val schema = state.predictionSchema
+    AlertDialog(onDismissRequest = { close(); vm.closePrediction() }, title = { Text("Run prediction · ${readableModelName(model.name)}") },
+        text = { Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            when {
+                state.activeAction == "prediction-schema" -> CircularProgressIndicator()
+                schema == null -> Notice(state.actionError ?: "Model feature details are unavailable. Retry.", true)
+                else -> {
+                    Text("${schema.algorithm} · v${schema.version} · ${schema.problemType}", color = Palette.Muted)
+                    schema.features.forEach { feature ->
+                        OutlinedTextField(value = values[feature.name].orEmpty(), onValueChange = { values = values + (feature.name to it); inputError = null },
+                            label = { Text(feature.name + if (feature.required) " *" else "") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Text(when { feature.type == "number" -> "Enter a finite number"; feature.type == "boolean" -> "Enter true or false"; feature.categories.isNotEmpty() -> "Known: ${feature.categories.take(8).joinToString()}"; else -> "Text input" }, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                    }
+                    inputError?.let { Notice(it, true) }; state.actionError?.let { Notice(it, true) }
+                    state.predictionResult?.let { result ->
+                        val output = result.predictedLabel ?: result.predictions.firstOrNull()
+                        Text("Prediction: ${output?.takeUnless { it.isJsonNull }?.asString ?: "N/A"}", fontWeight = FontWeight.SemiBold)
+                        if (result.problemType.equals("classification", true)) result.probabilityPairs?.firstOrNull()?.filter { it.probability.isFinite() && it.probability in 0.0..1.0 }?.forEach { pair ->
+                            Text("${pair.classLabel.asString}: ${"%.1f".format(pair.probability * 100)}%", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text("${result.algorithm} · v${result.version}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                    }
+                }
             }
-            else -> raw
-        }
-        feature.name to value
+        } },
+        confirmButton = { TextButton(enabled = schema != null && state.activeAction == null, onClick = {
+            try {
+                val input = requireNotNull(schema).features.associate { feature ->
+                    val raw = values[feature.name]?.trim().orEmpty()
+                    require(!feature.required || raw.isNotEmpty()) { "${feature.name} is required." }
+                    val value: Any = when (feature.type) {
+                        "number" -> raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: throw IllegalArgumentException("${feature.name} must be a finite number.")
+                        "boolean" -> when (raw.lowercase()) { "true" -> true; "false" -> false; else -> throw IllegalArgumentException("${feature.name} must be true or false.") }
+                        else -> raw
+                    }
+                    feature.name to value
+                }
+                inputError = null; vm.runPrediction(token, model.id, input)
+            } catch (error: IllegalArgumentException) { inputError = error.message }
+        }) { Text(if (state.activeAction == "prediction") "Predicting…" else "Predict") } },
+        dismissButton = { TextButton(onClick = { close(); vm.closePrediction() }) { Text("Close") } })
+}
+
+@Composable private fun TrainingPage(state: MonitoringUiState, token: String, vm: MonitoringViewModel) {
+    var cancelJob by remember { mutableStateOf<MonitoringJobDto?>(null) }
+    var saveCandidate by remember { mutableStateOf<Pair<MonitoringJobDto, TrainingCandidateDto>?>(null) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(state.focusedJobId, state.jobs) {
+        val index = state.jobs.indexOfFirst { it.id == state.focusedJobId }
+        if (index >= 0) listState.animateScrollToItem(index)
+    }
+    Page("Training activity", "Training and retraining from all your devices")
+    ErrorPanel(state) { vm.refresh(token) }
+    state.actionError?.let { Notice(it, true) }; state.message?.let { Notice(it) }
+    LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(9.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
+        if (state.jobs.isEmpty() && !state.isLoading) item { EmptyCard("No training jobs", "Jobs started on the web or Android appear here.") }
+        items(state.jobs, key = { it.id }) { job -> InfoCard {
+            val modelName = job.sourceModelId?.let { id -> state.models.firstOrNull { it.id == id }?.let { readableModelName(it.name) } }
+            val stage = job.executionLogs.lastOrNull { !it.stage.isNullOrBlank() }?.stage
+            Text("${modelName ?: job.currentAlgorithm ?: job.algorithms.joinToString().ifBlank { "Training pipeline" }} · ${displayJobStatus(job.status)}", fontWeight = FontWeight.SemiBold)
+            Text("${state.datasets.firstOrNull { it.id == job.datasetId }?.name ?: "Dataset"} · ${job.problemType} · ${job.createdAt}", color = Palette.Muted, style = MaterialTheme.typography.bodySmall)
+            stage?.let { Text("Stage: ${it.replace('_', ' ')}", color = Palette.DeepGreen, style = MaterialTheme.typography.bodySmall) }
+            when { job.progressPercentage in 1..100 -> LinearProgressIndicator(progress = { job.progressPercentage / 100f }, modifier = Modifier.fillMaxWidth()); isActiveTrainingStatus(job.status) -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+            val elapsed = job.elapsedSeconds?.takeIf { it.isFinite() && it >= 0 }?.toInt()?.let { "$it s elapsed" } ?: "Duration unavailable"
+            Text(if (job.progressPercentage > 0) "${job.progressPercentage}% · $elapsed" else elapsed, style = MaterialTheme.typography.bodySmall)
+            job.errorMessage?.let { Notice(it, true) }
+            if (job.status.lowercase() in setOf("pending", "queued", "running", "cancelling")) TextButton(enabled = state.activeAction == null, onClick = { cancelJob = job }) { Text(if (job.status == "cancelling") "Retry cancellation" else "Cancel training") }
+            if (job.experiments.isNotEmpty()) {
+                HorizontalDivider(Modifier.padding(vertical = 5.dp))
+                Text("Candidate results", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                job.experiments.forEach { candidate ->
+                    val alreadySaved = state.models.any { model -> model.versions.any { it.experimentId == candidate.id } }
+                    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(candidate.algorithm, fontWeight = FontWeight.Medium)
+                        Text("${displayJobStatus(candidate.status)}${candidate.executionSeconds?.takeIf { it.isFinite() && it >= 0 }?.let { " · ${"%.1f".format(it)} s" } ?: ""}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
+                        if (candidate.status.equals("completed", true)) {
+                            val metrics = if (job.problemType.equals("classification", true)) listOf("accuracy", "precision", "recall", "f1") else listOf("mae", "rmse", "r2")
+                            Text(metrics.joinToString(" · ") { key -> "$key ${formatCandidateMetric(candidate.metrics[key], key in setOf("accuracy", "precision", "recall", "f1"))}" }, style = MaterialTheme.typography.bodySmall)
+                            TextButton(enabled = !alreadySaved && state.activeAction == null, onClick = { saveCandidate = job to candidate }) { Text(if (alreadySaved) "Saved" else if (state.activeAction == "save:${candidate.id}") "Saving…" else "Save model") }
+                        } else {
+                            candidate.errorMessage?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Palette.Error) }
+                        }
+                    }
+                }
+            }
+        } }
+    }
+    cancelJob?.let { job -> AlertDialog(onDismissRequest = { cancelJob = null }, title = { Text("Cancel training?") }, text = { Text("The backend will confirm cancellation. New training remains blocked until then.") },
+        confirmButton = { TextButton(onClick = { cancelJob = null; vm.cancelJob(token, job.id) }) { Text("Cancel training") } }, dismissButton = { TextButton(onClick = { cancelJob = null }) { Text("Keep running") } }) }
+    saveCandidate?.let { (job, candidate) ->
+        var name by remember(candidate.id) { mutableStateOf(candidate.algorithm) }
+        AlertDialog(onDismissRequest = { if (state.activeAction != "save:${candidate.id}") saveCandidate = null },
+            title = { Text("Save ${candidate.algorithm} model?") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("The completed candidate and its trained artifact will be added to your shared Models collection.")
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Model name") }, singleLine = true)
+                state.actionError?.let { Notice(it, true) }
+            } },
+            confirmButton = { TextButton(enabled = name.isNotBlank() && state.activeAction == null, onClick = { vm.saveCandidate(token, candidate.id, name) }) { Text(if (state.activeAction == "save:${candidate.id}") "Saving…" else "Save model") } },
+            dismissButton = { TextButton(enabled = state.activeAction != "save:${candidate.id}", onClick = { saveCandidate = null }) { Text("Cancel") } })
+        LaunchedEffect(state.message) { if (state.message?.let { it.contains(" was saved to Models.") || it.startsWith("This candidate was already saved") } == true) saveCandidate = null }
     }
 }
 
-@Composable private fun AlertsPage(state: com.autonomousml.engine.monitoring.MonitoringUiState, token: String, vm: MonitoringViewModel) {
+@Composable private fun NotificationsPage(state: MonitoringUiState, token: String, vm: MonitoringViewModel, openTraining: (OperationalEventDto) -> Unit) {
+    val context = LocalContext.current
     var confirmClear by remember { mutableStateOf(false) }
-    Page("Notifications", "Operational updates from your shared workspace")
-    Row {
-        TextButton(onClick = { vm.refresh(token) }) { Text("Refresh") }
-        TextButton(enabled = state.notifications.isNotEmpty(), onClick = { confirmClear = true }) { Text("Clear all") }
-    }
-    ErrorPanel(state.error, state.partialErrors, state.isLoading, state.isRefreshing) { vm.refresh(token) }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
-        if (state.notifications.isEmpty() && !state.isLoading) item { EmptyCard("You're all caught up", "New job, drift, and model version notifications will appear here.") }
-        items(state.notifications, key = { it.id }) { event ->
-            InfoCard {
-                Text(event.title, fontWeight = FontWeight.SemiBold, color = Palette.Ink)
-                Text(event.description, color = Palette.Muted)
-                Text("${event.severity.uppercase()} · ${event.createdAt}", style = MaterialTheme.typography.labelSmall, color = Palette.DeepGreen)
-                Row {
-                    if (!event.isRead) TextButton(onClick = { vm.markRead(token, event.id) }) { Text("Mark read") }
-                    TextButton(onClick = { vm.clearNotification(token, event.id) }) { Text("Dismiss") }
-                }
-            }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Column(Modifier.weight(1f)) {
+            Text("Notifications", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Palette.DeepGreen)
+            Text("Training lifecycle updates from the shared backend", style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
         }
+        TextButton(enabled = state.notifications.isNotEmpty() && state.activeAction == null, onClick = { confirmClear = true }) { Text("Clear all") }
     }
-    if (confirmClear) AlertDialog(
-        onDismissRequest = { confirmClear = false },
-        title = { Text("Clear notifications?") },
-        text = { Text("This hides all ${state.notifications.size} notifications from this view.") },
-        confirmButton = { TextButton(onClick = { confirmClear = false; vm.clearNotifications(token) }) { Text("Clear all") } },
-        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
-    )
-}
-
-@Composable private fun ProfilePage(user: UserDto, signOut: () -> Unit) {
-    Page("Account", "One account across web and Android")
-    InfoCard { Text(user.username, style = MaterialTheme.typography.titleLarge, color = Palette.Ink); Text(user.email, color = Palette.Muted); Text("Authenticated with the shared FastAPI account", color = Palette.DeepGreen) }
-    TextButton(onClick = signOut) { Text("Sign out") }
-}
-
-@Composable private fun ErrorPanel(error: String?, partialErrors: List<String>, loading: Boolean, refreshing: Boolean, retry: () -> Unit) {
-    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (error != null) {
-        Notice(error, true)
-        TextButton(onClick = retry) { Text("Retry") }
-    } else {
-        if (refreshing) Text("Syncing shared workspace…", color = Palette.Muted, style = MaterialTheme.typography.labelSmall)
-        partialErrors.forEach { Text(it, color = Palette.Error, style = MaterialTheme.typography.labelSmall) }
+    ErrorPanel(state) { vm.refresh(token) }
+    state.actionError?.let { Notice(it, true) }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
+        if (state.notifications.isEmpty() && !state.isLoading) item { EmptyCard("You're all caught up", "Training lifecycle updates will appear here.") }
+        if (state.notifications.any { !it.isRead }) item { TextButton(enabled = state.activeAction == null, onClick = { vm.markAllRead(token); TrainingNotifications.dismissAll(context) }) { Text("Mark all as read") } }
+        items(state.notifications, key = { it.id }) { event -> InfoCard {
+            Text(event.title, fontWeight = FontWeight.SemiBold)
+            Text(event.description, color = Palette.Muted)
+            Text("${event.status.replace('_', ' ')} · ${event.createdAt}", style = MaterialTheme.typography.bodySmall, color = Palette.DeepGreen)
+            Row {
+                TextButton(onClick = { openTraining(event) }) { Text("View training") }
+                if (!event.isRead) TextButton(enabled = state.activeAction == null, onClick = { vm.markRead(token, event.id); TrainingNotifications.dismiss(context, event.id) }) { Text("Mark read") }
+                TextButton(enabled = state.activeAction == null, onClick = { vm.clearNotification(token, event.id); TrainingNotifications.dismiss(context, event.id) }) { Text("Dismiss") }
+            }
+        } }
     }
+    if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false }, title = { Text("Clear all notifications?") },
+        text = { Text("This only clears notifications. Training history, saved models, and model artifacts will remain unchanged.") },
+        confirmButton = { TextButton(enabled = state.activeAction == null, onClick = { confirmClear = false; vm.clearNotifications(token); TrainingNotifications.dismissAll(context) }) { Text("Clear all") } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } })
 }
 
-@Composable private fun Page(title: String, subtitle: String) {
-    Text(title, style = MaterialTheme.typography.headlineSmall, color = Palette.Ink, fontWeight = FontWeight.SemiBold)
-    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
-    Spacer(Modifier.height(8.dp))
+private fun formatCandidateMetric(value: com.google.gson.JsonElement?, percentage: Boolean): String {
+    if (value == null || !value.isJsonPrimitive || !value.asJsonPrimitive.isNumber) return "N/A"
+    val number = runCatching { value.asDouble }.getOrNull()?.takeIf { it.isFinite() } ?: return "N/A"
+    val shown = if (percentage) number * 100 else number
+    return if (percentage) "${"%.1f".format(shown)}%" else "%.3f".format(shown).trimEnd('0').trimEnd('.')
 }
 
-@Composable private fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
-    Card(modifier, shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = Palette.Surface), border = BorderStroke(1.dp, Palette.Border)) {
-        Column(Modifier.padding(11.dp)) { Text(value, style = MaterialTheme.typography.titleLarge, color = Palette.DeepGreen, fontWeight = FontWeight.SemiBold); Text(label, style = MaterialTheme.typography.labelSmall, color = Palette.Muted) }
-    }
+private fun readableModelName(raw: String): String {
+    val name = raw.trim().replace(Regex("\\s+"), " ")
+    return if (name.isBlank() || name.startsWith('{') || name.startsWith('[') || name.contains("\\n")) "Saved model" else name.take(100)
+}
+private fun formatModelMetric(value: com.google.gson.JsonElement?, percent: Boolean): String {
+    if (value == null || !value.isJsonPrimitive || !value.asJsonPrimitive.isNumber) return "N/A"
+    val number = runCatching { value.asDouble }.getOrNull()?.takeIf { it.isFinite() } ?: return "N/A"
+    return if (percent) "${"%.1f".format(number * 100)}%" else java.math.BigDecimal.valueOf(number).stripTrailingZeros().toPlainString()
 }
 
-@Composable private fun InfoCard(content: @Composable ColumnScope.() -> Unit) {
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Palette.Surface), border = BorderStroke(1.dp, Palette.Border)) {
-        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
-    }
+@Composable private fun ErrorPanel(state: MonitoringUiState, retry: () -> Unit) {
+    if (state.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    state.error?.let { Notice(it, true); TextButton(onClick = retry) { Text("Retry") } }
+    if (state.isRefreshing) Text("Syncing…", color = Palette.Muted, style = MaterialTheme.typography.labelSmall)
 }
-
-@Composable private fun EmptyCard(title: String, description: String) {
-    InfoCard { Text(title, fontWeight = FontWeight.SemiBold, color = Palette.Ink); Text(description, color = Palette.Muted) }
-}
-
-@Composable private fun Notice(message: String, isError: Boolean = false) {
-    Text(message, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), color = if (isError) Palette.Error else Palette.DeepGreen, style = MaterialTheme.typography.bodySmall)
-}
-
-@Composable private fun ContentList(values: List<String>, empty: String) {
-    if (values.isEmpty()) EmptyCard("Nothing to show yet", empty)
-    else values.forEach { InfoCard { Text(it, color = Palette.Ink) } }
-}
-
-private fun com.google.gson.JsonElement.asString(): String = if (isJsonNull) "—" else if (isJsonPrimitive) asJsonPrimitive.asString else toString()
+@Composable private fun Page(title: String, subtitle: String) { Text(title, style = MaterialTheme.typography.headlineSmall, color = Palette.Ink, fontWeight = FontWeight.SemiBold); Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Palette.Muted); Spacer(Modifier.height(8.dp)) }
+@Composable private fun StatCard(label: String, value: String, modifier: Modifier = Modifier) { Card(modifier, colors = CardDefaults.cardColors(containerColor = Palette.Surface), border = BorderStroke(1.dp, Palette.Border)) { Column(Modifier.padding(12.dp)) { Text(value, style = MaterialTheme.typography.titleLarge, color = Palette.DeepGreen, fontWeight = FontWeight.Bold); Text(label, style = MaterialTheme.typography.labelSmall, color = Palette.Muted) } } }
+@Composable private fun InfoCard(content: @Composable ColumnScope.() -> Unit) { Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Palette.Surface), border = BorderStroke(1.dp, Palette.Border)) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp), content = content) } }
+@Composable private fun EmptyCard(title: String, text: String) { InfoCard { Text(title, fontWeight = FontWeight.SemiBold); Text(text, color = Palette.Muted) } }
+@Composable private fun Notice(message: String, error: Boolean = false) { Text(message, color = if (error) Palette.Error else Palette.DeepGreen, style = MaterialTheme.typography.bodySmall) }

@@ -2,8 +2,13 @@ package com.autonomousml.engine.monitoring
 
 import com.autonomousml.engine.data.remote.MonitoringRepository
 import com.autonomousml.engine.data.remote.MonitoringSnapshot
-import com.autonomousml.engine.data.remote.PreprocessingJobDto
-import com.autonomousml.engine.data.remote.PreprocessingJobListDto
+import com.autonomousml.engine.data.remote.SavedModelListDto
+import com.autonomousml.engine.data.remote.NotificationListDto
+import com.autonomousml.engine.data.remote.OperationalEventDto
+import com.autonomousml.engine.data.remote.MonitoringJobDto
+import com.autonomousml.engine.data.remote.MonitoringJobListDto
+import com.autonomousml.engine.data.remote.RetrainingRequestDto
+import com.autonomousml.engine.data.remote.SavedModelDto
 import com.autonomousml.engine.data.remote.ModelPredictionSchemaDto
 import com.autonomousml.engine.data.remote.PredictionResponseDto
 import com.google.gson.Gson
@@ -12,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -29,16 +35,13 @@ class MonitoringViewModelTest {
     @After fun tearDown() { Dispatchers.resetMain() }
 
     @Test
-    fun refreshUsesAuthenticatedTokenAndPublishesPreprocessingJobsAndConnectivity() = runTest(dispatcher) {
-        val jobs = PreprocessingJobListDto(items = listOf(
-            PreprocessingJobDto(
-                id = "prep-a", datasetId = "dataset-a", mode = "automatic", status = "running",
-                progressPercentage = 35, currentOperation = "impute", startTime = "2026-12-16T10:00:00Z",
-            ),
-        ), count = 1)
+    fun refreshUsesAuthenticatedTokenAndPublishesBackendTrainingState() = runTest(dispatcher) {
+        val jobs = MonitoringJobListDto(items = listOf(
+            MonitoringJobDto(id = "job-a", datasetId = "dataset-a", problemType = "classification", status = "running", createdAt = "2026-12-16T10:00:00Z", progressPercentage = 35),
+            MonitoringJobDto(id = "job-b", datasetId = "dataset-a", problemType = "classification", status = "cancelled", createdAt = "2026-12-16T10:00:00Z", progressPercentage = 100),
+        ), count = 2)
         val repository = FakeMonitoringRepository(MonitoringSnapshot(
-            jobs = com.autonomousml.engine.data.remote.MonitoringJobListDto(emptyList(), 0),
-            preprocessingJobs = jobs,
+            jobs = jobs,
         ))
         val viewModel = MonitoringViewModel(repository)
 
@@ -46,23 +49,87 @@ class MonitoringViewModelTest {
         runCurrent()
 
         assertEquals("authenticated-token", repository.receivedToken)
-        assertEquals(jobs.items, viewModel.state.value.preprocessingJobs)
-        assertEquals(1, viewModel.state.value.activePreprocessingJobCount)
+        assertEquals(jobs.items, viewModel.state.value.jobs)
+        assertEquals(1, viewModel.state.value.activeJobCount)
         assertTrue(viewModel.state.value.apiConnected == true)
         assertTrue(viewModel.state.value.loaded)
         assertFalse(viewModel.state.value.isLoading)
     }
 
-    @Test
-    fun preprocessingJobResponseDecodesBackendSnakeCaseFields() {
-        val json = """{"id":"prep-a","dataset_id":"dataset-a","source_version_id":null,"mode":"manual","status":"completed","progress_percentage":100,"current_operation":null,"start_time":"2026-12-16T10:00:00Z","end_time":"2026-12-16T10:01:00Z","elapsed_time":60.0,"error_details":null,"resulting_dataset_version_id":"version-a"}"""
+    @Test fun terminalTrainingStatusesDoNotBlockNewTraining() {
+        listOf("completed", "partially_completed", "failed", "cancelled").forEach { assertFalse(isActiveTrainingStatus(it)) }
+        listOf("pending", "queued", "running", "cancelling").forEach { assertTrue(isActiveTrainingStatus(it)) }
+    }
 
-        val decoded = Gson().fromJson(json, PreprocessingJobDto::class.java)
+    @Test fun rapidRetrainingSubmissionIsGuardedAndRequestLockReleases() = runTest(dispatcher) {
+        val repository = FakeMonitoringRepository(MonitoringSnapshot())
+        val model = SavedModelDto("model-a", "Model", "classification", "dataset-a", "now")
+        val viewModel = MonitoringViewModel(repository)
+        viewModel.startRetraining("token", model, RetrainingRequestDto(listOf("Random Forest"), 0.2, 42, null))
+        viewModel.startRetraining("token", model, RetrainingRequestDto(listOf("Random Forest"), 0.2, 42, null))
+        assertEquals("This request is already being submitted. Please wait for it to finish.", viewModel.state.value.actionError)
+        advanceUntilIdle()
+        assertEquals(1, repository.retrainCount)
+        assertTrue(viewModel.state.value.message?.contains("retraining job", ignoreCase = true) == true)
+        viewModel.startRetraining("token", model, RetrainingRequestDto(listOf("Random Forest"), 0.2, 42, null))
+        advanceUntilIdle()
+        assertEquals(2, repository.retrainCount)
+    }
 
-        assertEquals("dataset-a", decoded.datasetId)
-        assertEquals(100, decoded.progressPercentage)
-        assertEquals("2026-12-16T10:01:00Z", decoded.endTime)
-        assertEquals("version-a", decoded.resultingDatasetVersionId)
+    @Test fun retrainingConflictShowsTheActiveTrainingWarning() = runTest(dispatcher) {
+        val repository = FakeMonitoringRepository(MonitoringSnapshot(), failRetrain = true)
+        val model = SavedModelDto("model-a", "Model", "classification", "dataset-a", "now")
+        val viewModel = MonitoringViewModel(repository)
+        viewModel.startRetraining("token", model, RetrainingRequestDto(listOf("Random Forest"), 0.2, 42, null))
+        advanceUntilIdle()
+        assertEquals("Training already in progress. Please wait until the current training completes or cancel the existing training before starting a new one.", viewModel.state.value.actionError)
+    }
+
+    @Test fun retrainingLeavesSavedPreprocessingConfigurationUnspecified() {
+        val payload = Gson().toJson(RetrainingRequestDto(listOf("Random Forest"), 0.2, 42, null))
+        assertFalse(payload.contains("preprocessing_config"))
+        assertFalse(payload.contains("preprocessing_enabled"))
+    }
+
+    @Test fun modelRefreshFetchesBackendCollectionDeduplicatesAndSortsNewestFirst() = runTest(dispatcher) {
+        val newest = SavedModelDto("model-new", "Newest", "classification", "dataset", "2026-12-17")
+        val older = SavedModelDto("model-old", "Older", "regression", "dataset", "2026-12-16")
+        val repository = FakeMonitoringRepository(MonitoringSnapshot()).apply { modelResponse = listOf(older, newest, older) }
+        val viewModel = MonitoringViewModel(repository)
+        viewModel.refreshModels("token")
+        runCurrent()
+        assertEquals(1, repository.modelFetchCount)
+        assertEquals(listOf("model-new", "model-old"), viewModel.state.value.models.map { it.id })
+        assertFalse(viewModel.state.value.modelsRefreshing)
+    }
+
+    @Test fun completedCandidateCanBeSavedAndAppearsInSharedModelCollection() = runTest(dispatcher) {
+        val repository = FakeMonitoringRepository(MonitoringSnapshot())
+        val viewModel = MonitoringViewModel(repository)
+        viewModel.saveCandidate("token", "experiment-1", "Saved candidate")
+        advanceUntilIdle()
+        assertEquals(1, repository.saveCount)
+        assertEquals("saved-model", viewModel.state.value.models.single().id)
+        assertEquals("Saved candidate was saved to Models.", viewModel.state.value.message)
+    }
+
+    @Test fun notificationClearingAndReadUpdatesAreReflectedImmediately() = runTest(dispatcher) {
+        val event = OperationalEventDto("event-1", "training_completed", "Training completed", "Done", "completed", "success",
+            "training_job", "job-1", true, false, "now")
+        val viewModel = MonitoringViewModel(FakeMonitoringRepository(MonitoringSnapshot(notifications = NotificationListDto(listOf(event), 1, 1))))
+        viewModel.refresh("token"); runCurrent()
+        assertEquals(1, viewModel.state.value.unreadCount)
+        viewModel.markAllRead("token"); advanceUntilIdle()
+        assertEquals(0, viewModel.state.value.unreadCount)
+        viewModel.clearNotification("token", event.id); advanceUntilIdle()
+        assertTrue(viewModel.state.value.notifications.isEmpty())
+    }
+
+    @Test fun candidateTrainingResponseDecodesPersistedExperimentMetrics() {
+        val job = Gson().fromJson("""{"id":"job-1","dataset_id":"data-1","problem_type":"classification","status":"completed","created_at":"now","experiments":[{"id":"exp-1","algorithm":"Random Forest","status":"completed","metrics":{"accuracy":0.9,"confusion_matrix":[[1,0],[0,1]]},"execution_seconds":2.5,"model_artifact_path":"private/path"}]}""", MonitoringJobDto::class.java)
+        assertEquals("exp-1", job.experiments.single().id)
+        assertEquals(2.5, job.experiments.single().executionSeconds!!, 0.001)
+        assertTrue(job.experiments.single().metrics.containsKey("confusion_matrix"))
     }
 
     @Test
@@ -82,11 +149,35 @@ class MonitoringViewModelTest {
         assertEquals(0.9, prediction.probabilityPairs?.first()?.last()?.probability ?: 0.0, 0.0001)
     }
 
-    private class FakeMonitoringRepository(private val snapshot: MonitoringSnapshot) : MonitoringRepository() {
+    private class FakeMonitoringRepository(private val snapshot: MonitoringSnapshot, private val failRetrain: Boolean = false) : MonitoringRepository() {
         var receivedToken: String? = null
+        var retrainCount = 0
+        var modelResponse = emptyList<SavedModelDto>()
+        var modelFetchCount = 0
+        var saveCount = 0
         override suspend fun load(token: String): MonitoringSnapshot {
             receivedToken = token
             return snapshot
         }
+        override suspend fun retrain(token: String, modelId: String, request: RetrainingRequestDto): MonitoringJobDto {
+            retrainCount += 1
+            if (failRetrain) throw com.autonomousml.engine.data.remote.ApiException("Active job exists", 409)
+            kotlinx.coroutines.delay(100)
+            return MonitoringJobDto(id = "new-job", datasetId = "dataset-a", problemType = "classification", status = "pending", createdAt = "now")
+        }
+        override suspend fun fetchModels(token: String): SavedModelListDto {
+            receivedToken = token; modelFetchCount++
+            return SavedModelListDto(modelResponse, modelResponse.size)
+        }
+        override suspend fun saveCandidate(token: String, experimentId: String, name: String): SavedModelDto {
+            saveCount++
+            val saved = SavedModelDto("saved-model", name, "classification", "dataset-a", "now")
+            modelResponse = listOf(saved)
+            return saved
+        }
+        override suspend fun markRead(token: String, eventId: String) = snapshot.notifications!!.items.first { it.id == eventId }.copy(isRead = true)
+        override suspend fun markAllRead(token: String) = mapOf("updated_count" to 1)
+        override suspend fun clearNotification(token: String, eventId: String) = mapOf("cleared" to true)
+        override suspend fun clearNotifications(token: String) = mapOf("cleared_count" to 1)
     }
 }

@@ -4,24 +4,12 @@ import com.google.gson.JsonElement
 import com.google.gson.annotations.SerializedName
 import retrofit2.Retrofit
 import retrofit2.http.Body
-import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Path
 import kotlinx.coroutines.CancellationException
-
-data class TrainingCandidateDto(
-    val id: String,
-    val algorithm: String,
-    val status: String,
-    val metrics: Map<String, JsonElement> = emptyMap(),
-    @SerializedName("error_message") val errorMessage: String? = null,
-    val parameters: Map<String, JsonElement> = emptyMap(),
-    @SerializedName("execution_seconds") val executionSeconds: Double? = null,
-    @SerializedName("mlflow_run_id") val mlflowRunId: String? = null,
-)
 
 data class TrainingLogDto(
     val time: String? = null,
@@ -51,24 +39,16 @@ data class MonitoringJobDto(
     val experiments: List<TrainingCandidateDto> = emptyList(),
 )
 
-data class MonitoringJobListDto(val items: List<MonitoringJobDto> = emptyList(), val count: Int = 0)
-
-data class PreprocessingJobDto(
+data class TrainingCandidateDto(
     val id: String,
-    @SerializedName("dataset_id") val datasetId: String,
-    @SerializedName("source_version_id") val sourceVersionId: String? = null,
-    val mode: String,
+    val algorithm: String,
     val status: String,
-    @SerializedName("progress_percentage") val progressPercentage: Int,
-    @SerializedName("current_operation") val currentOperation: String? = null,
-    @SerializedName("start_time") val startTime: String,
-    @SerializedName("end_time") val endTime: String? = null,
-    @SerializedName("elapsed_time") val elapsedTime: Double? = null,
-    @SerializedName("error_details") val errorDetails: String? = null,
-    @SerializedName("resulting_dataset_version_id") val resultingDatasetVersionId: String? = null,
+    val metrics: Map<String, JsonElement> = emptyMap(),
+    @SerializedName("error_message") val errorMessage: String? = null,
+    @SerializedName("execution_seconds") val executionSeconds: Double? = null,
 )
 
-data class PreprocessingJobListDto(val items: List<PreprocessingJobDto> = emptyList(), val count: Int = 0)
+data class MonitoringJobListDto(val items: List<MonitoringJobDto> = emptyList(), val count: Int = 0)
 
 data class ModelVersionDto(
     val id: String,
@@ -90,6 +70,15 @@ data class SavedModelDto(
 )
 
 data class SavedModelListDto(val items: List<SavedModelDto> = emptyList(), val count: Int = 0)
+
+data class SaveCandidateRequestDto(
+    @SerializedName("experiment_id") val experimentId: String,
+    val name: String,
+    @SerializedName("model_id") val modelId: String? = null,
+)
+
+data class DatasetDto(val id: String, val name: String)
+data class DatasetListDto(val items: List<DatasetDto> = emptyList(), val count: Int = 0)
 
 data class ModelFeatureDto(
     val name: String,
@@ -141,7 +130,13 @@ data class OperationalEventDto(
     @SerializedName("created_at") val createdAt: String,
 )
 
-data class EventListDto(val items: List<OperationalEventDto> = emptyList(), val count: Int = 0)
+fun OperationalEventDto.isTrainingLifecycleEvent(): Boolean =
+    entityType == "training_job" && eventType in setOf(
+        "training_started", "retraining_started", "training_completed", "training_partially_completed",
+        "training_failed", "retraining_completed", "retraining_partially_completed", "retraining_failed",
+        "training_cancelled", "retraining_cancelled",
+    )
+
 data class NotificationListDto(
     val items: List<OperationalEventDto> = emptyList(),
     val count: Int = 0,
@@ -158,104 +153,16 @@ data class RetrainingRequestDto(
     @SerializedName("test_size") val testSize: Double,
     @SerializedName("random_state") val randomState: Int,
     @SerializedName("preprocessing_enabled") val preprocessingEnabled: Boolean?,
-    @SerializedName("preprocessing_config") val preprocessingConfig: Map<String, JsonElement> = emptyMap(),
-)
-
-data class SaveCandidateRequestDto(
-    @SerializedName("experiment_id") val experimentId: String,
-    val name: String,
-    @SerializedName("model_id") val modelId: String,
-)
-
-data class ClearJobHistoryResponseDto(
-    @SerializedName("cleared_count") val clearedCount: Int,
-    @SerializedName("active_count") val activeCount: Int,
-)
-
-data class ClearedCountDto(@SerializedName("cleared_count") val clearedCount: Int)
-data class MarkReadResponseDto(@SerializedName("updated_count") val updatedCount: Int = 0)
-
-data class DriftAssessmentRequestDto(
-    @SerializedName("dataset_id") val datasetId: String,
-    @SerializedName("version_id") val versionId: String? = null,
-)
-
-data class DriftFeatureDto(
-    val feature: String,
-    val method: String,
-    val statistic: Double? = null,
-    @SerializedName("p_value") val pValue: Double? = null,
-    @SerializedName("reference_count") val referenceCount: Int = 0,
-    @SerializedName("current_count") val currentCount: Int = 0,
-    val drifted: Boolean? = null,
-    val message: String? = null,
-)
-
-data class DriftCompatibilityDto(
-    val compatible: Boolean,
-    val message: String? = null,
-    @SerializedName("missing_reference_features") val missingReferenceFeatures: List<String> = emptyList(),
-    @SerializedName("missing_features") val missingFeatures: List<String> = emptyList(),
-    @SerializedName("additional_features") val additionalFeatures: List<String> = emptyList(),
-    @SerializedName("incompatible_features") val incompatibleFeatures: List<DriftFeatureCompatibilityIssueDto> = emptyList(),
-)
-
-data class DriftFeatureCompatibilityIssueDto(
-    val feature: String,
-    val source: String,
-    val expected: String,
-    val received: String,
-)
-
-data class ModelPredictionDriftDto(
-    val available: Boolean = false,
-    val method: String? = null,
-    val statistic: Double? = null,
-    @SerializedName("p_value") val pValue: Double? = null,
-    val drifted: Boolean? = null,
-    val message: String? = null,
-)
-
-data class DriftResultDto(
-    @SerializedName("reference_rows") val referenceRows: Int = 0,
-    @SerializedName("current_rows") val currentRows: Int = 0,
-    @SerializedName("feature_count") val featureCount: Int = 0,
-    @SerializedName("evaluated_feature_count") val evaluatedFeatureCount: Int = 0,
-    @SerializedName("drifted_feature_count") val driftedFeatureCount: Int = 0,
-    val features: List<DriftFeatureDto> = emptyList(),
-    val compatibility: DriftCompatibilityDto? = null,
-    @SerializedName("model_prediction_drift") val modelPredictionDrift: ModelPredictionDriftDto? = null,
-    val limitations: String? = null,
-)
-
-data class DriftReportDto(
-    val id: String,
-    @SerializedName("model_id") val modelId: String,
-    @SerializedName("reference_dataset_id") val referenceDatasetId: String,
-    @SerializedName("current_dataset_id") val currentDatasetId: String,
-    @SerializedName("current_version_id") val currentVersionId: String? = null,
-    val status: String,
-    val severity: String,
-    val result: DriftResultDto,
-    @SerializedName("created_at") val createdAt: String,
-)
-
-data class DriftReportListDto(val items: List<DriftReportDto> = emptyList(), val count: Int = 0)
-
-data class CandidateComparisonDto(
-    @SerializedName("job_id") val jobId: String,
-    @SerializedName("primary_metric") val primaryMetric: String,
-    val direction: String,
-    @SerializedName("recommended_candidate_id") val recommendedCandidateId: String? = null,
-    val candidates: List<TrainingCandidateDto> = emptyList(),
+    @SerializedName("preprocessing_config") val preprocessingConfig: Map<String, JsonElement>? = null,
 )
 
 interface MonitoringApiService {
     @GET("monitoring/jobs") suspend fun jobs(@Header("Authorization") authorization: String): MonitoringJobListDto
-    @GET("training/jobs/{job_id}") suspend fun job(@Header("Authorization") authorization: String, @Path("job_id") jobId: String): MonitoringJobDto
     @POST("training/jobs/{job_id}/cancel") suspend fun cancelJob(@Header("Authorization") authorization: String, @Path("job_id") jobId: String): MonitoringJobDto
-    @GET("training/jobs/{job_id}/comparison") suspend fun compareJob(@Header("Authorization") authorization: String, @Path("job_id") jobId: String): CandidateComparisonDto
     @GET("models") suspend fun models(@Header("Authorization") authorization: String): SavedModelListDto
+    @POST("models") suspend fun saveCandidate(
+        @Header("Authorization") authorization: String, @Body request: SaveCandidateRequestDto,
+    ): SavedModelDto
     @GET("models/{model_id}/prediction-schema") suspend fun predictionSchema(
         @Header("Authorization") authorization: String, @Path("model_id") modelId: String,
     ): ModelPredictionSchemaDto
@@ -264,47 +171,30 @@ interface MonitoringApiService {
         @Body request: PredictionRequestDto,
     ): PredictionResponseDto
     @GET("datasets") suspend fun datasets(@Header("Authorization") authorization: String): DatasetListDto
-    @GET("preprocessing/jobs") suspend fun preprocessingJobs(@Header("Authorization") authorization: String): PreprocessingJobListDto
     @GET("training/algorithms") suspend fun algorithms(@Header("Authorization") authorization: String): TrainingAlgorithmsDto
     @POST("training/models/{model_id}/retrain") suspend fun retrain(
         @Header("Authorization") authorization: String,
         @Path("model_id") modelId: String,
         @Body request: RetrainingRequestDto,
     ): MonitoringJobDto
-    @POST("models") suspend fun saveCandidate(
-        @Header("Authorization") authorization: String,
-        @Body request: SaveCandidateRequestDto,
-    ): SavedModelDto
-    @POST("monitoring/models/{model_id}/drift") suspend fun assessDrift(
-        @Header("Authorization") authorization: String,
-        @Path("model_id") modelId: String,
-        @Body request: DriftAssessmentRequestDto,
-    ): DriftReportDto
-    @GET("monitoring/drift-reports") suspend fun driftReports(@Header("Authorization") authorization: String): DriftReportListDto
     @GET("monitoring/notifications") suspend fun notifications(@Header("Authorization") authorization: String): NotificationListDto
     @PATCH("monitoring/notifications/{event_id}/read") suspend fun markRead(
         @Header("Authorization") authorization: String,
         @Path("event_id") eventId: String,
     ): OperationalEventDto
-    @DELETE("monitoring/notifications/{event_id}") suspend fun clearNotification(
-        @Header("Authorization") authorization: String,
-        @Path("event_id") eventId: String,
-    )
-    @DELETE("monitoring/notifications") suspend fun clearNotifications(@Header("Authorization") authorization: String): ClearedCountDto
-    @GET("monitoring/events") suspend fun activity(@Header("Authorization") authorization: String): EventListDto
-    @DELETE("monitoring/events/activity") suspend fun clearActivity(@Header("Authorization") authorization: String): ClearedCountDto
-    @DELETE("monitoring/jobs/history") suspend fun clearJobHistory(@Header("Authorization") authorization: String): ClearJobHistoryResponseDto
+    @POST("monitoring/notifications/read-all") suspend fun markAllRead(@Header("Authorization") authorization: String): Map<String, Int>
+    @retrofit2.http.DELETE("monitoring/notifications/{event_id}") suspend fun clearNotification(
+        @Header("Authorization") authorization: String, @Path("event_id") eventId: String,
+    ): Map<String, Boolean>
+    @retrofit2.http.DELETE("monitoring/notifications") suspend fun clearNotifications(@Header("Authorization") authorization: String): Map<String, Int>
 }
 
 data class MonitoringSnapshot(
     val jobs: MonitoringJobListDto? = null,
     val models: SavedModelListDto? = null,
     val datasets: DatasetListDto? = null,
-    val preprocessingJobs: PreprocessingJobListDto? = null,
     val algorithms: TrainingAlgorithmsDto? = null,
     val notifications: NotificationListDto? = null,
-    val activity: EventListDto? = null,
-    val driftReports: DriftReportListDto? = null,
     val errors: List<String> = emptyList(),
     val sessionExpired: Boolean = false,
 )
@@ -332,33 +222,26 @@ open class MonitoringRepository(private val service: MonitoringApiService = crea
         val jobs = fetch("Jobs") { callApi { service.jobs(header) } }
         val models = fetch("Models") { callApi { service.models(header) } }
         val datasets = fetch("Datasets") { callApi { service.datasets(header) } }
-        val preprocessingJobs = fetch("Preprocessing jobs") { callApi { service.preprocessingJobs(header) } }
         val algorithms = fetch("Algorithms") { callApi { service.algorithms(header) } }
         val notifications = fetch("Notifications") { callApi { service.notifications(header) } }
-        val activity = fetch("Activity") { callApi { service.activity(header) } }
-        val drift = fetch("Drift reports") { callApi { service.driftReports(header) } }
-        return MonitoringSnapshot(jobs, models, datasets, preprocessingJobs, algorithms, notifications, activity, drift,
-            errors.distinct(), unauthorized)
+        return MonitoringSnapshot(jobs = jobs, models = models, datasets = datasets, algorithms = algorithms,
+            notifications = notifications?.copy(items = notifications.items.filter(OperationalEventDto::isTrainingLifecycleEvent)), errors = errors.distinct(), sessionExpired = unauthorized)
     }
 
-    suspend fun retrain(token: String, modelId: String, request: RetrainingRequestDto) = callApi {
+    open suspend fun retrain(token: String, modelId: String, request: RetrainingRequestDto) = callApi {
         service.retrain(auth(token), modelId, request)
     }
-    suspend fun saveCandidate(token: String, experimentId: String, modelName: String, modelId: String) = callApi {
-        service.saveCandidate(auth(token), SaveCandidateRequestDto(experimentId, modelName, modelId))
+    open suspend fun fetchModels(token: String) = callApi { service.models(auth(token)) }
+    open suspend fun saveCandidate(token: String, experimentId: String, name: String) = callApi {
+        service.saveCandidate(auth(token), SaveCandidateRequestDto(experimentId, name))
     }
-    suspend fun assessDrift(token: String, modelId: String, datasetId: String) = callApi {
-        service.assessDrift(auth(token), modelId, DriftAssessmentRequestDto(datasetId))
-    }
-    suspend fun markRead(token: String, eventId: String) = callApi { service.markRead(auth(token), eventId) }
-    suspend fun clearNotification(token: String, eventId: String) = callApi { service.clearNotification(auth(token), eventId) }
-    suspend fun clearNotifications(token: String) = callApi { service.clearNotifications(auth(token)) }
-    suspend fun clearActivity(token: String) = callApi { service.clearActivity(auth(token)) }
-    suspend fun clearJobHistory(token: String) = callApi { service.clearJobHistory(auth(token)) }
-    suspend fun cancelJob(token: String, jobId: String) = callApi { service.cancelJob(auth(token), jobId) }
-    suspend fun compareJob(token: String, jobId: String) = callApi { service.compareJob(auth(token), jobId) }
-    suspend fun predictionSchema(token: String, modelId: String) = callApi { service.predictionSchema(auth(token), modelId) }
-    suspend fun predict(token: String, modelId: String, row: Map<String, Any>) = callApi {
+    open suspend fun markRead(token: String, eventId: String) = callApi { service.markRead(auth(token), eventId) }
+    open suspend fun markAllRead(token: String) = callApi { service.markAllRead(auth(token)) }
+    open suspend fun clearNotification(token: String, eventId: String) = callApi { service.clearNotification(auth(token), eventId) }
+    open suspend fun clearNotifications(token: String) = callApi { service.clearNotifications(auth(token)) }
+    open suspend fun cancelJob(token: String, jobId: String) = callApi { service.cancelJob(auth(token), jobId) }
+    open suspend fun predictionSchema(token: String, modelId: String) = callApi { service.predictionSchema(auth(token), modelId) }
+    open suspend fun predict(token: String, modelId: String, row: Map<String, Any>) = callApi {
         service.predict(auth(token), modelId, PredictionRequestDto(listOf(row)))
     }
 }

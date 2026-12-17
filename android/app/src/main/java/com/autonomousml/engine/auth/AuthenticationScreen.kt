@@ -59,6 +59,24 @@ fun AuthenticationScreen(
 }
 
 @Composable
+fun SessionRecoveryScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit) {
+    Surface(modifier = Modifier.fillMaxSize(), color = Palette.Background) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("Reconnect to your workspace", style = MaterialTheme.typography.headlineSmall, color = Palette.Ink, fontWeight = FontWeight.SemiBold)
+            Text(message, modifier = Modifier.padding(vertical = 16.dp), color = Palette.Error)
+            Button(onClick = onRetry, modifier = Modifier.fillMaxWidth().height(50.dp), colors = ButtonDefaults.buttonColors(containerColor = Palette.DeepGreen)) {
+                Text("Retry")
+            }
+            TextButton(onClick = onSignOut) { Text("Sign in with another account", color = Palette.DeepGreen) }
+        }
+    }
+}
+
+@Composable
 private fun AuthForm(
     state: AuthUiState,
     onModeChange: (AuthMode) -> Unit,
@@ -137,7 +155,13 @@ private fun AuthForm(
                     }
                 }
 
-                state.errorMessage?.let { ErrorMessage(it) }
+                state.errorMessage?.let {
+                    ErrorMessage(it)
+                    TextButton(onClick = {
+                        if (registering) onRegister(username, email, password, confirmPassword)
+                        else onSignIn(email, password)
+                    }) { Text("Retry") }
+                }
                 state.message?.let { InfoMessage(it) }
 
                 Button(

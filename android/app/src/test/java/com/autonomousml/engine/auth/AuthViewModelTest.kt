@@ -15,7 +15,6 @@ import org.junit.Before
 import org.junit.Test
 import com.autonomousml.engine.data.remote.AccountRepository
 import com.autonomousml.engine.data.remote.AuthResponse
-import com.autonomousml.engine.data.remote.DatasetListDto
 import com.autonomousml.engine.data.remote.UserDto
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -89,6 +88,5 @@ class AuthViewModelTest {
 
         override suspend fun currentUser(token: String) = user
 
-        override suspend fun datasets(token: String) = DatasetListDto(emptyList(), 0)
     }
 }

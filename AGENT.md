@@ -69,14 +69,16 @@ MLOps technologies:
 
 Technology: Kotlin + Jetpack Compose. Compose is used for native Android UI; keep shared application state in ViewModels and expose it with StateFlow.
 
-Android is optimized for mobile monitoring and model operations, not for configuring initial training pipelines. It uses the same backend, authentication, database, and user-owned resources as the web application.
+Android is a lightweight companion for saved model management, schema-driven prediction, retraining, training activity, and lifecycle notifications. It does not configure initial training, manage datasets/preprocessing, compare candidates, or perform drift analytics. Those development and management workflows remain in the web application. Android uses the same backend, authentication, database, and user-owned resources.
 
 Responsibilities:
 
 - Sign in using the same email and password as the web application.
-- View job status/progress, training notifications, model performance, drift alerts, candidate comparisons, and system activity.
-- Initiate retraining of an existing saved model, review retrained candidates, and save selected candidates as new versions.
-- Keep every action synchronized with the web application through the shared backend.
+- Use four primary destinations: Home, Models, Training, and Notifications; retain account settings and authentication.
+- View backend-derived saved model counts, active/completed/failed training, job progress/history, and lifecycle notifications.
+- Run prediction through the saved model's backend-provided feature schema; submit retraining using saved source/configuration defaults.
+- Do not duplicate dataset management, preprocessing, initial pipeline configuration, candidate comparison, drift analytics, or inference logic on Android.
+- Keep every action synchronized with the web application through the shared backend. Android lifecycle notifications are in-app backend events; do not claim closed-app delivery unless verified push infrastructure is added.
 
 ---
 

@@ -3,14 +3,11 @@ package com.autonomousml.engine.monitoring
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.autonomousml.engine.data.remote.ApiException
-import com.autonomousml.engine.data.remote.CandidateComparisonDto
-import com.autonomousml.engine.data.remote.DriftReportDto
 import com.autonomousml.engine.data.remote.MonitoringJobDto
 import com.autonomousml.engine.data.remote.MonitoringRepository
 import com.autonomousml.engine.data.remote.ModelPredictionSchemaDto
 import com.autonomousml.engine.data.remote.PredictionResponseDto
 import com.autonomousml.engine.data.remote.OperationalEventDto
-import com.autonomousml.engine.data.remote.PreprocessingJobDto
 import com.autonomousml.engine.data.remote.RetrainingRequestDto
 import com.autonomousml.engine.data.remote.SavedModelDto
 import com.autonomousml.engine.data.remote.TrainingAlgorithmsDto
@@ -24,21 +21,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class MonitoringUiState(
     val jobs: List<MonitoringJobDto> = emptyList(),
-    val preprocessingJobs: List<PreprocessingJobDto> = emptyList(),
     val models: List<SavedModelDto> = emptyList(),
     val datasets: List<com.autonomousml.engine.data.remote.DatasetDto> = emptyList(),
     val algorithms: TrainingAlgorithmsDto = TrainingAlgorithmsDto(),
     val notifications: List<OperationalEventDto> = emptyList(),
-    val activity: List<OperationalEventDto> = emptyList(),
-    val driftReports: List<DriftReportDto> = emptyList(),
-    val comparisons: Map<String, CandidateComparisonDto> = emptyMap(),
     val predictionSchema: ModelPredictionSchemaDto? = null,
     val predictionResult: PredictionResponseDto? = null,
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
+    val modelsRefreshing: Boolean = false,
+    val modelsError: String? = null,
     val loaded: Boolean = false,
     val error: String? = null,
     val partialErrors: List<String> = emptyList(),
@@ -47,13 +43,12 @@ data class MonitoringUiState(
     val activeAction: String? = null,
     val sessionExpired: Boolean = false,
     val apiConnected: Boolean? = null,
+    val focusedJobId: String? = null,
 ) {
-    val activeJobCount: Int get() = jobs.count { it.status.lowercase() in setOf("queued", "pending", "running", "cancelling") }
-    val completedJobCount: Int get() = jobs.count { it.status.lowercase() == "completed" } + preprocessingJobs.count { it.status.lowercase() == "completed" }
-    val failedJobCount: Int get() = jobs.count { it.status.lowercase() in setOf("failed", "partially_completed") } + preprocessingJobs.count { it.status.lowercase() == "failed" }
-    val activePreprocessingJobCount: Int get() = preprocessingJobs.count { it.status.lowercase() in setOf("queued", "pending", "running") }
+    val activeJobCount: Int get() = jobs.count { isActiveTrainingStatus(it.status) }
+    val completedJobCount: Int get() = jobs.count { it.status.lowercase() in setOf("completed", "partially_completed") }
+    val failedJobCount: Int get() = jobs.count { it.status.lowercase() == "failed" }
     val unreadCount: Int get() = notifications.count { !it.isRead }
-    val clearableJobCount: Int get() = jobs.count { it.status.lowercase() in setOf("completed", "partially_completed", "failed", "cancelled") }
 }
 
 fun displayJobStatus(status: String): String = when (status.lowercase()) {
@@ -67,12 +62,19 @@ fun displayJobStatus(status: String): String = when (status.lowercase()) {
     else -> status.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
 
+fun isActiveTrainingStatus(status: String): Boolean = status.trim().lowercase() in setOf("queued", "pending", "running", "cancelling")
+
 class MonitoringViewModel(private val repository: MonitoringRepository = MonitoringRepository()) : ViewModel() {
     private val _state = MutableStateFlow(MonitoringUiState())
     val state: StateFlow<MonitoringUiState> = _state.asStateFlow()
     private val refreshMutex = Mutex()
     private var pollingJob: Job? = null
     private var activeToken: String? = null
+    private var refreshGeneration = 0L
+    private var modelsRequestGeneration = 0L
+    private var notificationsRequestGeneration = 0L
+    private val actionLock = AtomicBoolean(false)
+    private val modelsRefreshLock = AtomicBoolean(false)
 
     fun startPolling(token: String, intervalMillis: Long = 5_000L) {
         if (activeToken != token) {
@@ -84,7 +86,8 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
         pollingJob = viewModelScope.launch {
             refreshNow(token)
             while (true) {
-                delay(intervalMillis)
+                val interval = if (_state.value.activeJobCount > 0) intervalMillis else maxOf(intervalMillis, 30_000L)
+                delay(interval)
                 refreshNow(token)
             }
         }
@@ -96,34 +99,75 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
     }
 
     fun refresh(token: String) {
+        if (activeToken != token) {
+            activeToken = token
+            refreshGeneration += 1
+            _state.value = MonitoringUiState()
+        }
         viewModelScope.launch { refreshNow(token) }
     }
 
+    fun refreshModels(token: String) {
+        if (activeToken != token) {
+            activeToken = token
+            refreshGeneration += 1
+            _state.value = MonitoringUiState()
+        }
+        if (!modelsRefreshLock.compareAndSet(false, true)) return
+        val generation = refreshGeneration
+        val modelGeneration = ++modelsRequestGeneration
+        _state.update { it.copy(modelsRefreshing = true, modelsError = null) }
+        viewModelScope.launch {
+            try {
+                val response = repository.fetchModels(token)
+                if (generation == refreshGeneration && token == activeToken && modelGeneration == modelsRequestGeneration) {
+                    _state.update { it.copy(models = sortModels(response.items), modelsRefreshing = false, modelsError = null) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (generation == refreshGeneration && token == activeToken && modelGeneration == modelsRequestGeneration) _state.update { it.copy(modelsRefreshing = false, modelsError = error.message ?: "Saved models could not be refreshed.") }
+            } finally {
+                modelsRefreshLock.set(false)
+                if (_state.value.modelsRefreshing) _state.update { it.copy(modelsRefreshing = false) }
+            }
+        }
+    }
+
+    private fun sortModels(models: List<SavedModelDto>) = models.distinctBy { it.id }
+        .sortedByDescending { model -> model.versions.maxOfOrNull { it.createdAt } ?: model.createdAt }
+
+    fun focusJob(jobId: String?) { _state.update { it.copy(focusedJobId = jobId) } }
+
     private suspend fun refreshNow(token: String) {
         if (!refreshMutex.tryLock()) return
+        val generation = refreshGeneration
+        val modelGeneration = ++modelsRequestGeneration
+        val notificationsGeneration = ++notificationsRequestGeneration
         try {
             val initial = !_state.value.loaded
             _state.update { it.copy(isLoading = initial, isRefreshing = !initial, error = null) }
             val snapshot = repository.load(token)
-            val dataPresent = snapshot.jobs != null || snapshot.preprocessingJobs != null || snapshot.models != null ||
-                snapshot.datasets != null || snapshot.notifications != null || snapshot.activity != null || snapshot.driftReports != null
+            if (generation != refreshGeneration || token != activeToken) return
+            val dataPresent = snapshot.jobs != null || snapshot.models != null || snapshot.datasets != null || snapshot.notifications != null
             _state.update { old ->
                 old.copy(
                     jobs = snapshot.jobs?.items ?: old.jobs,
-                    preprocessingJobs = snapshot.preprocessingJobs?.items ?: old.preprocessingJobs,
-                    models = snapshot.models?.items ?: old.models,
+                    models = snapshot.models?.items?.takeIf { modelGeneration == modelsRequestGeneration }?.let(::sortModels) ?: old.models,
                     datasets = snapshot.datasets?.items ?: old.datasets,
                     algorithms = snapshot.algorithms ?: old.algorithms,
-                    notifications = snapshot.notifications?.items ?: old.notifications,
-                    activity = snapshot.activity?.items ?: old.activity,
-                    driftReports = snapshot.driftReports?.items ?: old.driftReports,
+                    notifications = snapshot.notifications?.items?.takeIf { notificationsGeneration == notificationsRequestGeneration } ?: old.notifications,
                     isLoading = false,
                     isRefreshing = false,
                     loaded = old.loaded || dataPresent,
                     error = if (!dataPresent && snapshot.errors.isNotEmpty()) snapshot.errors.joinToString("\n") else null,
                     partialErrors = snapshot.errors,
                     sessionExpired = snapshot.sessionExpired,
-                    apiConnected = snapshot.errors.size < 8,
+                    apiConnected = when {
+                        dataPresent -> true
+                        snapshot.errors.isNotEmpty() -> false
+                        else -> old.apiConnected
+                    },
                 )
             }
         } catch (error: CancellationException) {
@@ -141,78 +185,51 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
         refreshNow(token)
     }
 
-    fun requestRetraining(token: String, model: SavedModelDto) {
-        val latest = model.versions.maxByOrNull { it.versionNumber }
-        val candidates = latest?.algorithm?.let(::listOf).orEmpty()
-        if (candidates.isEmpty()) {
-            _state.update { it.copy(actionError = "This model has no recorded algorithm to retrain.") }
-            return
-        }
-        startRetraining(token, model, RetrainingRequestDto(candidates, testSize = 0.2, randomState = 42,
-            preprocessingEnabled = false))
-    }
-
-    fun saveCandidate(token: String, job: MonitoringJobDto, candidateId: String) = action("save:$candidateId") {
-        val model = _state.value.models.firstOrNull { it.id == job.sourceModelId }
-            ?: throw IllegalStateException("The original saved model is no longer available.")
-        val saved = repository.saveCandidate(token, candidateId, model.name, model.id)
-        val version = saved.versions.maxByOrNull { it.versionNumber }?.versionNumber
-        _state.update { state ->
-            val updated = state.models.filterNot { it.id == saved.id } + saved
-            state.copy(models = updated, message = "${saved.name} has been saved as model version v${version ?: "?"}.")
-        }
-        refreshNow(token)
-    }
-
-    fun assessDrift(token: String, modelId: String, datasetId: String) = action("drift") {
-        val report = repository.assessDrift(token, modelId, datasetId)
-        _state.update { state ->
-            val updated = listOf(report) + state.driftReports.filterNot { it.id == report.id }
-            val message = report.result.compatibility?.message?.takeIf { report.status == "assessment_failed" }
-                ?: "Drift assessment: ${displayJobStatus(report.status)}."
-            state.copy(driftReports = updated, message = message)
-        }
-        refreshNow(token)
-    }
-
-    fun clearJobs(token: String) = action("clear_jobs") {
-        val result = repository.clearJobHistory(token)
-        _state.update { it.copy(message = "${result.clearedCount} terminal job(s) cleared from Monitoring." +
-            if (result.activeCount > 0) " ${result.activeCount} active job(s) remain visible until they finish or are cancelled." else "") }
-        refreshNow(token)
-    }
-
-    fun clearNotifications(token: String) = action("clear_notifications") {
-        val result = repository.clearNotifications(token)
-        _state.update { it.copy(notifications = emptyList(), message = "${result.clearedCount} notification(s) cleared.") }
-        refreshNow(token)
-    }
-
-    fun clearNotification(token: String, eventId: String) = action("clear_notification:$eventId") {
-        repository.clearNotification(token, eventId)
-        _state.update { state -> state.copy(notifications = state.notifications.filterNot { it.id == eventId }, message = "Notification cleared.") }
-    }
-
     fun markRead(token: String, eventId: String) = action("read:$eventId") {
+        notificationsRequestGeneration += 1
         val updated = repository.markRead(token, eventId)
         _state.update { state -> state.copy(notifications = state.notifications.map { if (it.id == eventId) updated else it }) }
     }
 
-    fun clearActivity(token: String) = action("clear_activity") {
-        val result = repository.clearActivity(token)
-        _state.update { it.copy(activity = emptyList(), message = "${result.clearedCount} activity record(s) cleared.") }
-        refreshNow(token)
+    fun markAllRead(token: String) = action("read-all") {
+        notificationsRequestGeneration += 1
+        repository.markAllRead(token)
+        _state.update { state -> state.copy(notifications = state.notifications.map { it.copy(isRead = true) }) }
+    }
+
+    fun clearNotification(token: String, eventId: String) = action("clear:$eventId") {
+        notificationsRequestGeneration += 1
+        repository.clearNotification(token, eventId)
+        _state.update { state -> state.copy(notifications = state.notifications.filterNot { it.id == eventId }) }
+    }
+
+    fun clearNotifications(token: String) = action("clear-all") {
+        notificationsRequestGeneration += 1
+        repository.clearNotifications(token)
+        _state.update { it.copy(notifications = emptyList()) }
+    }
+
+    fun saveCandidate(token: String, candidateId: String, name: String) = action("save:$candidateId") {
+        modelsRequestGeneration += 1
+        try {
+            val saved = repository.saveCandidate(token, candidateId, name.trim())
+            _state.update { state -> state.copy(models = sortModels(state.models.filterNot { it.id == saved.id } + saved), message = "${saved.name} was saved to Models.") }
+            runCatching { repository.fetchModels(token) }.getOrNull()?.let { list ->
+                _state.update { it.copy(models = sortModels(list.items)) }
+            }
+        } catch (error: ApiException) {
+            if (error.statusCode != 409) throw error
+            val list = repository.fetchModels(token)
+            val candidateIsSaved = list.items.any { model -> model.versions.any { it.experimentId == candidateId } }
+            _state.update { current -> current.copy(models = sortModels(list.items), message = if (candidateIsSaved) "This candidate was already saved. Models has been refreshed." else null, actionError = if (candidateIsSaved) null else error.message) }
+        }
     }
 
     fun cancelJob(token: String, jobId: String) = action("cancel:$jobId") {
-        repository.cancelJob(token, jobId)
-        _state.update { it.copy(message = "Cancellation requested for job ${jobId.take(8)}.") }
+        val confirmed = repository.cancelJob(token, jobId)
+        refreshGeneration += 1
+        _state.update { state -> state.copy(jobs = state.jobs.map { if (it.id == jobId) confirmed else it }, message = "Cancellation requested. Waiting for backend confirmation.") }
         refreshNow(token)
-    }
-
-    fun compareJob(token: String, jobId: String) = action("compare:$jobId") {
-        val comparison = repository.compareJob(token, jobId)
-        _state.update { it.copy(comparisons = it.comparisons + (jobId to comparison)) }
     }
 
     fun openPrediction(token: String, modelId: String) = action("prediction-schema") {
@@ -229,7 +246,10 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
     fun closePrediction() = _state.update { it.copy(predictionSchema = null, predictionResult = null, actionError = null) }
 
     private fun action(actionName: String, block: suspend () -> Unit) {
-        if (_state.value.activeAction != null) return
+        if (!actionLock.compareAndSet(false, true)) {
+            _state.update { it.copy(actionError = "This request is already being submitted. Please wait for it to finish.") }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(activeAction = actionName, actionError = null, message = null) }
             try {
@@ -238,11 +258,16 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
                 throw error
             } catch (error: Exception) {
                 _state.update {
-                    it.copy(actionError = error.message ?: "The requested operation failed.",
+                    val apiError = error as? ApiException
+                    val message = if (apiError?.statusCode == 409 && actionName == "retraining")
+                        "Training already in progress. Please wait until the current training completes or cancel the existing training before starting a new one."
+                    else error.message ?: "The requested operation failed."
+                    it.copy(actionError = message,
                         sessionExpired = error is ApiException && error.statusCode == 401)
                 }
             } finally {
                 _state.update { it.copy(activeAction = null) }
+                actionLock.set(false)
             }
         }
     }
@@ -252,6 +277,9 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
     fun clear() {
         stopPolling()
         activeToken = null
+        refreshGeneration += 1
+        actionLock.set(false)
+        modelsRefreshLock.set(false)
         _state.value = MonitoringUiState()
     }
 }

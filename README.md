@@ -76,16 +76,109 @@ The browser uses the same-origin `/api` path. `VITE_API_PROXY_TARGET` defaults t
 
 ### Android
 
-Open `android/` in Android Studio, install the SDK platform and build tools for API 37, then run the `app` configuration. The debug default `http://10.0.2.2:8000/` targets a host backend from the standard Android emulator.
+#### Android companion scope
 
-For another emulator or a physical device, supply a reachable backend URL as a Gradle property. A physical device must use the development computer's reachable LAN address or a deployed HTTPS URL, and the host firewall must permit the API port:
+Android is the lightweight companion for Home, saved Models, Training activity, and Notifications. It supports authenticated model prediction using the backend's feature schema and retraining using the saved model's source dataset and configuration. Account settings remain available. Initial pipeline configuration, dataset/preprocessing management, candidate comparison, and drift analytics stay in the web application; Android does not run an ML inference engine or a separate copy of training logic. Training and notification state is read from the shared backend.
+
+The Models screen refreshes the authenticated backend collection on entry and on demand. It replaces the whole list only after a successful fetch, deduplicates by model ID, sorts by the newest saved version, and keeps the previous list visible on failure. Training Activity shows each persisted candidate's allow-listed scalar metrics and lets the user save a completed candidate through the same artifact-checked, duplicate-protected `POST /models` endpoint used by web. Saving never retrains a candidate. Notifications support mark read, mark all read, individual dismissal, and confirmed clear all; backend visibility flags preserve audit events and prevent dismissed alerts from returning.
+
+Android also posts native Android notifications for newly observed training lifecycle events while the authenticated app is open and synchronizing. Drift events are excluded. The notification channel is `Training updates`; Android 13+ permission is requested and permission denial leaves in-app notifications available. Event IDs deduplicate notifications, and tapping one opens Training Activity focused on its job. Polling is stopped while the app is backgrounded. **Closed-app/background push delivery is not implemented or verified:** this repository contains no Firebase Android configuration, device-token registration API, Firebase Admin sender, or service credentials. Do not treat these local native notifications as FCM. Completing push requires a Firebase project and Android app entry for `com.autonomousml.engine`, placing the downloaded `google-services.json` in `android/app/`, adding the Google Services/Firebase Messaging Android integration and token refresh registration, adding an authenticated backend device-token register/unregister API plus a Firebase Admin event dispatcher, and setting the server's `GOOGLE_APPLICATION_CREDENTIALS` to a mounted service-account secret path. Keep the service account JSON outside the repository and APK. Credentials alone will not enable push until the missing token and sender code is added and tested.
+
+#### Backend connectivity setup
+
+Debug builds default to `http://127.0.0.1:8000/`. The same URL works on physical devices and emulators after ADB reverse forwarding maps the device loopback port to the Mac. No source edits or per-device APK variants are needed. All Android API services share one Retrofit factory and validated URL; release builds retain HTTPS-only policy, while cleartext is enabled only in the debug manifest.
+
+Start the backend and check it from the Mac:
+
+```bash
+curl -fsS http://127.0.0.1:8000/
+```
+
+Install ADB through Android Studio SDK Manager or `brew install android-platform-tools`. The setup script locates ADB from PATH or common macOS/Android SDK locations. Connect and authorize devices, then use this repeatable command from the repository root:
+
+```bash
+scripts/setup_android_debug.sh --start-backend
+```
+
+The script detects the repository root, verifies Docker/Compose services and their health, starts only `db`, `mlflow`, and `api` when `--start-backend` is requested, waits for FastAPI root and docs readiness with a bounded timeout, verifies the host API port, configures all authorized online devices/emulators, and checks each reverse mapping plus a device-side TCP probe. It exits with an actionable error if a required check fails; it never removes containers/volumes, stops other processes, or changes the firewall. Set `--wait-seconds 120` if the first MLflow startup needs more time. To select specific devices when several are attached, repeat `--serial` with exact serials:
+
+```bash
+scripts/setup_android_debug.sh --start-backend --serial <physical-device-serial> --serial <emulator-serial>
+```
+
+ADB reverse mappings are per device and connection. Rerun the script after unplugging/reconnecting USB, restarting ADB, or restarting an emulator. It does not stop processes or change firewall settings.
+
+##### Physical Android device over USB
+
+Enable USB debugging and authorize the Mac on the phone. The script configures all authorized devices; the explicit commands below target only the physical device when a phone and emulator are both connected:
+
+```bash
+curl -fsS http://127.0.0.1:8000/
+adb devices -l
+adb -d reverse tcp:8000 tcp:8000
+adb -d reverse --list
+cd android
+./gradlew testDebugUnitTest assembleDebug
+adb -d install -r app/build/outputs/apk/debug/app-debug.apk
+adb -d shell am force-stop com.autonomousml.engine
+adb -d shell monkey -p com.autonomousml.engine 1
+adb -d logcat -s BackendApi:D
+```
+
+##### Android emulator
+
+Use the same debug APK and URL. Reverse forwarding makes the app's `127.0.0.1` point to the Mac backend:
+
+```bash
+adb devices -l
+adb -e reverse tcp:8000 tcp:8000
+adb -e reverse --list
+cd android
+./gradlew testDebugUnitTest assembleDebug
+adb -e install -r app/build/outputs/apk/debug/app-debug.apk
+adb -e shell am force-stop com.autonomousml.engine
+adb -e shell monkey -p com.autonomousml.engine 1
+adb -e logcat -s BackendApi:D
+```
+
+With both targets connected, run the script once to configure both. Use `-d` for the physical device, `-e` for the emulator, or `-s <serial>` for an explicit target.
+
+#### Android Studio one-click setup
+
+Open the `android` Gradle project. A shared run configuration named **app (with backend setup)** runs the Gradle task `:app:setupAndroidDebug` before assembling and launching the debug APK. The task invokes the same script with `--start-backend`; choose the Vivo/emulator in Android Studio's device selector and click Run. After a USB disconnect, device reboot, or ADB restart, run again: the pre-launch task recreates and verifies the per-device reverse mapping.
+
+If your Android Studio version does not import the shared run configuration, use Run → Edit Configurations → **app** → Before Launch → **+** → **Gradle-aware Make**, and set its task goal to `:app:setupAndroidDebug :app:assembleDebug`. Use this as the single Gradle-aware build step; avoid adding a second duplicate assemble task. Alternatively, run `scripts/setup_android_debug.sh --start-backend` after reconnecting and use the normal `app` configuration. The setup task is available as `./gradlew :app:setupAndroidDebug` from `android/`.
+
+##### Local Wi-Fi override
+
+Use the Mac's current LAN address (for example, `ipconfig getifaddr en0`; some Macs use `en1`) and ensure the phone and Mac share a network. Build with an explicit override; do not commit a machine-specific IP:
 
 ```bash
 cd android
-./gradlew testDebugUnitTest assembleDebug -PAPI_BASE_URL=http://192.168.1.20:8000/
+./gradlew testDebugUnitTest assembleDebug '-PAPI_BASE_URL=http://<computer-LAN-IP>:8000/'
 ```
 
-Replace the example LAN address with the computer's current address. Release builds default to a deliberately invalid placeholder; configure an HTTPS `API_BASE_URL` before building a release. Android and web sign in to the same backend account.
+##### Production
+
+Release builds require a configured HTTPS URL and never inherit the local debug default:
+
+```bash
+cd android
+./gradlew assembleRelease '-PAPI_BASE_URL=https://<deployed-api-host>/'
+```
+
+Configure normal release signing before distribution.
+
+##### Connectivity errors
+
+Debug Logcat (`adb -d logcat -s BackendApi:D` or `adb -e logcat -s BackendApi:D`) reports the effective base URL and sanitized request path/status without logging request bodies, passwords, or tokens. Failed sign-in can be retried; session and workspace errors also provide Retry, which performs a new backend request.
+
+- **Timeout or refused connection on USB:** rerun `scripts/setup_android_debug.sh --start-backend`; it verifies Docker health, FastAPI and the selected device tunnel. If it fails, follow the specific failing check in its output. USB/emulator reverse mappings are lost on reconnect/restart and must be recreated.
+- **ADB reports unauthorized:** unlock the device and accept the USB debugging authorization prompt, then rerun the script.
+- **Backend check fails:** start the API on port 8000 and verify `curl -fsS http://127.0.0.1:8000/`.
+- **Hostname unresolved:** verify the explicit `API_BASE_URL` override and network address.
+- **Cleartext blocked:** use a debug build for local HTTP. Release builds intentionally require HTTPS.
+- **401:** check sign-in credentials or sign in again after an expired saved session. Other HTTP errors include the backend status/detail.
 
 ## Backend tests and schema checks
 

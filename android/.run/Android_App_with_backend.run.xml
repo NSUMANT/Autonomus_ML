@@ -1,0 +1,15 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="app (with backend setup)" type="AndroidRunConfigurationType" factoryName="Android App">
+    <option name="DEPLOY" value="true" />
+    <option name="MODULE_NAME" value="AutonomousML.app.main" />
+    <option name="MODE" value="default_activity" />
+    <option name="CLEAR_LOGCAT" value="false" />
+    <option name="TARGET_SELECTION_MODE" value="DEVICE_AND_SNAPSHOT_COMBO" />
+    <option name="DEBUGGER_TYPE" value="Auto" />
+    <option name="DEPLOY_AS_INSTANT" value="false" />
+    <option name="SKIP_NOOP_APK_INSTALLATIONS" value="true" />
+    <method v="2">
+      <option name="Android.Gradle.BeforeRunTask" enabled="true" goal=":app:setupAndroidDebug :app:assembleDebug" />
+    </method>
+  </configuration>
+</component>

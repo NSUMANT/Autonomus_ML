@@ -32,17 +32,36 @@ class AuthViewModel(private val repository: AccountRepository = ApiRepository())
     fun restoreSession(store: SecureSessionStore) {
         sessionStore = store
         val token = store.read() ?: return
-        _state.update { it.copy(isLoading = true) }
+        _state.update { it.copy(isLoading = true, errorMessage = null, accessToken = token) }
         viewModelScope.launch {
             try {
                 val user = repository.currentUser(token)
                 _state.update { it.copy(isLoading = false, user = user, accessToken = token) }
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
-                store.clear()
-                _state.update { it.copy(isLoading = false, errorMessage = "Your saved session expired. Please sign in again.") }
+            } catch (error: Exception) {
+                if (error is ApiException && error.statusCode == 401) {
+                    store.clear()
+                    _state.update { it.copy(isLoading = false, user = null, accessToken = null, errorMessage = "Your saved session expired. Please sign in again.") }
+                } else {
+                    _state.update {
+                        it.copy(
+                            isLoading = false,
+                            user = null,
+                            accessToken = token,
+                            errorMessage = error.message ?: "Could not reconnect to the backend. Check the API URL and retry.",
+                        )
+                    }
+                }
             }
+        }
+    }
+
+    fun retrySessionOnForeground() {
+        val current = _state.value
+        val store = sessionStore
+        if (!current.isLoading && current.user == null && current.accessToken != null && store != null) {
+            restoreSession(store)
         }
     }
 
