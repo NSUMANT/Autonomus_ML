@@ -6,6 +6,21 @@ Persistent, reusable technical knowledge for AI coding agents working on this pr
 
 <!-- Add dated, verified findings that are useful across development sessions. -->
 
+## Pipeline active-training warning and duplicate clicks — 2026-12-17
+
+- A rendered warning branch for HTTP 409 does not cover rapid repeated submissions if the start button becomes disabled while the first POST is pending. Keep the submission lock in a synchronous `useRef`, and make the in-flight click path show user feedback rather than silently returning. The POST lock is only for request creation; it must be released as soon as that request settles, because training remains active after a successful submission.
+- Before POST, consult the restored/polled active-job list, but retain backend 409 handling as the authoritative cross-tab/device/client guard. In this API helper structured FastAPI JSON details are available as `ApiError.detail`; conflict details currently contain job IDs/status, so refresh `/training/jobs` after 409 to resolve dataset, current algorithm, and progress.
+- Keep warning visibility in its own state; polling should update job details without clearing the modal. For cancellation, retain the existing confirmation flow and do not treat `cancelling` or a successful cancellation request as terminal; the active job remains blocking until the backend reports a terminal status.
+- `frontend/src/trainingSubmissionGuard.js` keeps the immediate lock and structured 409 extraction in a small importable unit with Node built-in tests; this avoids adding a frontend test framework solely for these pure behaviors.
+- Verified 2026-12-17: frontend guard/conflict tests passed (3), production build passed, backend suite passed (120 passed, 1 skipped), and live PostgreSQL worker/concurrency smoke passed. Browser-control was unavailable, so the warning's actual rendered appearance and browser request count remain unverified.
+
+## Cancellation and submission guard reconciliation — 2026-12-17
+
+- Acquire the synchronous submission guard only after all local preflight returns (active-job check and required form values), immediately before the POST. Acquiring it earlier leaks the guard on an early return because that path never enters the request `try/finally`.
+- Keep backend job activity separate from POST activity. Centralize active statuses (`queued`, `pending`, `running`, `cancelling`) and derive active collections from that predicate; terminal cancelled/completed/failed/partially-completed jobs must be removed from the active view while retained as history.
+- After a cancellation response, refresh the backend active list before clearing a warning or enabling a new submission. Sequence refreshes so an older periodic response cannot override a newer cancellation response. Continue polling while a warning is visible; if verification fails, surface the error with retry and close rather than silently retaining a stale job.
+- Verified on 2026-12-17: PostgreSQL initially contained 32 completed, 5 failed, 3 cancelled, and no active jobs. Live worker smoke passed running cancellation, immediate restart, active-job 409, verified worker stop, and simultaneous submission (one 201/one 409); cleanup left no active database rows. No browser automation tool was available, so actual UI click-through remains unverified.
+
 - 2026-12-03: Pandas 3.1 reads unquoted `true`/`false` as boolean (which is also numeric) and stores text columns as `StringDtype`; `pd.to_datetime(..., format="mixed", errors="coerce")` accepts ordinary integers as epoch nanoseconds. Date detection therefore requires a textual date signal (digits plus separators or month names) before parsing, not just a successful coercion.
 - 2026-12-03: Recharts 3.11 is installed on the frontend; it provides responsive Bar/Pie/Scatter/Line rendering. Box plots and correlation heatmaps remain custom SVG/CSS because their statistical layout and matrix labeling are clearer without a chart abstraction.
 - 2026-12-03: Preprocessing engine functions are pure (never mutate input DataFrame) and serializable, enabling safe pipeline construction, configuration saving/reloading, and reproducible preprocessing.
