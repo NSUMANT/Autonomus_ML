@@ -42,8 +42,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.autonomousml.engine.ui.theme.Palette
 import com.autonomousml.engine.ui.components.TechnicalLabel
-import com.autonomousml.engine.ui.components.BackendConnectionSettingsDialog
-import com.autonomousml.engine.BuildConfig
 import com.autonomousml.engine.data.remote.BackendConnectionManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
@@ -57,7 +55,6 @@ fun AuthenticationScreen(
     onForgotPassword: () -> Unit,
     viewModel: AuthViewModel = viewModel(),
 ) {
-    var showBackendSettings by rememberSaveable { mutableStateOf(false) }
     Surface(modifier = Modifier.fillMaxSize(), color = Palette.Background) {
         AuthForm(
                 state = state,
@@ -65,15 +62,12 @@ fun AuthenticationScreen(
                 onSignIn = onSignIn,
                 onRegister = onRegister,
                 onForgotPassword = onForgotPassword,
-                onDeveloperConnection = { showBackendSettings = true },
             )
     }
-    if (showBackendSettings && BuildConfig.DEBUG) BackendConnectionSettingsDialog { showBackendSettings = false }
 }
 
 @Composable
 fun SessionRecoveryScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit) {
-    var showBackendSettings by rememberSaveable { mutableStateOf(false) }
     val connection by BackendConnectionManager.state.collectAsStateWithLifecycle()
     Surface(modifier = Modifier.fillMaxSize(), color = Palette.Background) {
         Column(
@@ -83,16 +77,13 @@ fun SessionRecoveryScreen(message: String, onRetry: () -> Unit, onSignOut: () ->
         ) {
             TechnicalLabel("AUTONOMOUSML · CONNECTION")
             Text("Reconnect to\nyour workspace.", style = MaterialTheme.typography.displaySmall, color = Palette.Ink)
-            Text(message, modifier = Modifier.padding(vertical = 16.dp), color = Palette.Error, style = MaterialTheme.typography.bodyMedium)
-            Text("${connection.status.name.uppercase()} · ${connection.backendUrl}", color = Palette.SecondaryInk, style = MaterialTheme.typography.bodySmall)
+            Text("${connection.status.name.uppercase()} · ${message}", modifier = Modifier.padding(vertical = 16.dp), color = Palette.Error, style = MaterialTheme.typography.bodyMedium)
             Button(onClick = onRetry, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(2.dp), colors = ButtonDefaults.buttonColors(containerColor = Palette.Primary)) {
                 Text("RETRY", style = MaterialTheme.typography.labelLarge)
             }
-            if (BuildConfig.DEBUG) TextButton(onClick = { showBackendSettings = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("DEVELOPER CONNECTION", color = Palette.Ink, style = MaterialTheme.typography.labelSmall) }
             TextButton(onClick = onSignOut, modifier = Modifier.heightIn(min = 48.dp)) { Text("SIGN IN WITH ANOTHER ACCOUNT", color = Palette.DeepGreen, style = MaterialTheme.typography.labelSmall) }
         }
     }
-    if (showBackendSettings && BuildConfig.DEBUG) BackendConnectionSettingsDialog { showBackendSettings = false }
 }
 
 @Composable
@@ -102,7 +93,6 @@ private fun AuthForm(
     onSignIn: (String, String) -> Unit,
     onRegister: (String, String, String, String) -> Unit,
     onForgotPassword: () -> Unit,
-    onDeveloperConnection: () -> Unit,
 ) {
     var username by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
@@ -180,9 +170,6 @@ private fun AuthForm(
                 }
             }
             Text("Your account is shared with the AutonomousML web workspace.", style = MaterialTheme.typography.labelSmall, color = Palette.SecondaryInk)
-            if (BuildConfig.DEBUG) TextButton(onClick = onDeveloperConnection, modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp)) {
-                Text("DEVELOPER CONNECTION", color = Palette.Ink, style = MaterialTheme.typography.labelSmall)
-            }
         }
     }
 }

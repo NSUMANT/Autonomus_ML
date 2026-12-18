@@ -101,7 +101,7 @@ internal fun connectionFailureMessage(error: IOException, baseUrl: String): Stri
         error.message.orEmpty().contains("readiness verification is still in progress", ignoreCase = true) ->
             "Backend verification is still in progress. Sign-in was not sent; the app will retry connection verification automatically."
         error.message.orEmpty().contains("Invalid configured backend URL", ignoreCase = true) ->
-            "The configured backend address is invalid. Correct it in Account → Developer connection settings."
+            "The configured backend address is invalid. Rebuild the app with the project's supported backend configuration."
         error.message.orEmpty().contains("database is not ready", ignoreCase = true) ->
             "The AutonomousML API is reachable, but its database is not ready yet. Retry after the backend reports ready."
         error.message.orEmpty().contains("CLEARTEXT", ignoreCase = true) ->
@@ -109,10 +109,10 @@ internal fun connectionFailureMessage(error: IOException, baseUrl: String): Stri
         causes.any { it is UnknownHostException } ->
             "The backend hostname could not be resolved for $baseUrl. Check API_BASE_URL and network connectivity."
         causes.any { it is SocketTimeoutException } ->
-            "The backend request timed out at $baseUrl. Check that the backend is ready and the device connection is available. Run scripts/setup_android_debug.sh to verify host-side forwarding, then retry."
+            "The backend is unavailable. Reconnecting…"
         causes.any { it is ConnectException } ->
-            "The backend refused the connection at $baseUrl. FastAPI or the device-to-host connection may be unavailable. Run scripts/setup_android_debug.sh to verify both, then retry."
-        else -> "Could not reach the backend at $baseUrl. Check the configured URL and network, then retry."
+            "The backend is unavailable. Reconnecting…"
+        else -> "Unable to connect to the backend. Reconnecting…"
     }
 }
 
@@ -154,7 +154,7 @@ internal object BackendHttpClient {
     val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
         .retryOnConnectionFailure(false)
-        .addInterceptor(DynamicBackendEndpointInterceptor())
+        .addInterceptor(BackendVerificationInterceptor())
         .addInterceptor(ReadRequestRetryInterceptor())
         .addInterceptor { chain ->
         val request = chain.request()

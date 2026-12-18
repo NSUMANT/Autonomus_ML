@@ -8,7 +8,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import okhttp3.Request
 
 class BackendUrlTest {
     @Test fun addsRetrofitTrailingSlash() {
@@ -16,17 +15,24 @@ class BackendUrlTest {
         assertEquals("https://api.example.com/v1/", BackendUrl.resolve("https://api.example.com/v1/"))
     }
 
+    @Test fun debugUsesOneFixedLoopbackEndpointForEveryAndroidTarget() {
+        assertEquals("http://127.0.0.1:8000/", BackendUrl.DEBUG_USB_ENDPOINT)
+        assertTrue(BackendUrl.DEBUG_USB_ENDPOINT.startsWith("http://127.0.0.1:"))
+    }
+
+    @Test fun readinessIsTheOnlyRequestAllowedBeforeEndpointVerification() {
+        assertTrue(isBackendReadinessRequest("GET", "/health/ready"))
+        assertTrue(isBackendReadinessRequest("GET", "/api/health/ready"))
+        assertTrue(!isBackendReadinessRequest("POST", "/health/ready"))
+        assertTrue(!isBackendReadinessRequest("POST", "/auth/login"))
+        assertTrue(!isBackendReadinessRequest("GET", "/models"))
+    }
+
     @Test fun rejectsInvalidOrCredentialBearingUrls() {
         assertThrows(IllegalArgumentException::class.java) { BackendUrl.resolve("not-a-url") }
         assertThrows(IllegalArgumentException::class.java) { BackendUrl.resolve("ftp://api.example.com") }
         assertThrows(IllegalArgumentException::class.java) { BackendUrl.resolve("https://user:secret@api.example.com") }
         assertThrows(IllegalArgumentException::class.java) { BackendUrl.resolve("https://api.example.com?token=x") }
-    }
-
-    @Test fun endpointSwitchRebasesEveryRetrofitRequestWithoutLosingPathOrQuery() {
-        val request = Request.Builder().url("http://127.0.0.1:8000/models/abc/predict?version=2").build().url()
-        val rebased = rebaseBackendRequestUrl(request, "http://192.168.1.44:8000/")
-        assertEquals("http://192.168.1.44:8000/models/abc/predict?version=2", rebased.toString())
     }
 
     @Test fun parsesTheFastApiReadinessContractAndRejectsUntrustedOrIncompatibleResponses() {
@@ -48,10 +54,9 @@ class BackendUrlTest {
 
     @Test fun explainsCommonConnectionFailures() {
         assertTrue(connectionFailureMessage(UnknownHostException("host"), "http://invalid.host:8000/").contains("hostname could not be resolved"))
-        assertTrue(connectionFailureMessage(ConnectException("refused"), "http://127.0.0.1:8000/").contains("refused the connection"))
-        assertTrue(connectionFailureMessage(SocketTimeoutException("timeout"), "http://127.0.0.1:8000/").contains("timed out"))
+        assertTrue(connectionFailureMessage(ConnectException("refused"), "http://127.0.0.1:8000/").contains("backend is unavailable", ignoreCase = true))
+        assertTrue(connectionFailureMessage(SocketTimeoutException("timeout"), "http://127.0.0.1:8000/").contains("backend is unavailable", ignoreCase = true))
         assertTrue(connectionFailureMessage(IOException("CLEARTEXT communication blocked"), "http://device:8000/").contains("blocked cleartext HTTP"))
-        assertTrue(connectionFailureMessage(SocketTimeoutException("timeout"), "http://127.0.0.1:8000/").contains("scripts/setup_android_debug.sh"))
     }
 
     @Test fun distinguishesSignInSessionAndServerHttpErrors() {

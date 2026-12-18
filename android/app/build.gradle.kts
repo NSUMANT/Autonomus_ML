@@ -43,9 +43,9 @@ android {
 
     buildTypes {
         debug {
-            val apiBaseUrl = providers.gradleProperty("API_BASE_URL")
-                .orElse("http://127.0.0.1:8000/").get()
-            buildConfigField("String", "API_BASE_URL", "\"${validatedApiBaseUrl(apiBaseUrl, requireHttps = false)}\"")
+            // One debug APK works on both emulators and physical devices through
+            // a per-device ADB reverse mapping. No Gradle property can override it.
+            buildConfigField("String", "API_BASE_URL", "\"http://127.0.0.1:8000/\"")
         }
         release {
             val apiBaseUrl = providers.gradleProperty("API_BASE_URL").orNull

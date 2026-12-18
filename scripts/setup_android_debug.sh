@@ -7,7 +7,6 @@ DOCS_URL="${API_URL}docs"
 READY_URL="${API_URL}health/ready"
 WAIT_SECONDS=60
 START_BACKEND=0
-LAN_ONLY=0
 ADB_BIN="${ADB:-}"
 requested_serials=()
 
@@ -15,11 +14,11 @@ usage() {
   cat <<'USAGE'
 Verify backend readiness and configure Android ADB reverse forwarding.
 
-Usage: scripts/setup_android_debug.sh [--start-backend] [--lan-only] [--serial SERIAL ...] [--wait-seconds N]
+Usage: scripts/setup_android_debug.sh [--start-backend] [--serial SERIAL ...] [--wait-seconds N]
 
   --start-backend     Start only Compose db, mlflow, and api if needed.
-  --lan-only          Verify the backend and print the current LAN URL; do not require a connected device.
   --serial SERIAL     Configure only this authorized ADB device (repeatable).
+                      By default, configure every authorized online device/emulator.
   --wait-seconds N    Bounded readiness wait, 2-300 seconds (default 60).
 
 Default debug URL: http://127.0.0.1:8000/
@@ -32,7 +31,6 @@ note() { printf '%s\n' "$*"; }
 while (($#)); do
   case "$1" in
     --start-backend) START_BACKEND=1; shift ;;
-    --lan-only) LAN_ONLY=1; shift ;;
     -s|--serial)
       (($# >= 2)) || fail "Missing serial after $1."
       requested_serials+=("$2"); shift 2 ;;
@@ -52,15 +50,13 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
 [[ -f "$PROJECT_ROOT/compose.yaml" ]] || fail "compose.yaml was not found in $PROJECT_ROOT"
 
-if ((LAN_ONLY == 0)) && { [[ -z "$ADB_BIN" ]] || ! command -v "$ADB_BIN" >/dev/null 2>&1; }; then
+if [[ -z "$ADB_BIN" ]] || ! command -v "$ADB_BIN" >/dev/null 2>&1; then
   ADB_BIN=""
   for candidate in "${ANDROID_SDK_ROOT:-}/platform-tools/adb" "${ANDROID_HOME:-}/platform-tools/adb" "$HOME/Library/Android/sdk/platform-tools/adb" "$HOME/Android/Sdk/platform-tools/adb" /opt/homebrew/bin/adb /usr/local/bin/adb; do
     if [[ -n "$candidate" && -x "$candidate" ]]; then ADB_BIN="$candidate"; break; fi
   done
 fi
-if ((LAN_ONLY == 0)); then
-  [[ -n "$ADB_BIN" ]] || fail "ADB was not found in PATH or Android SDK locations. Install Platform Tools or set ADB=/path/to/adb."
-fi
+[[ -n "$ADB_BIN" ]] || fail "ADB was not found in PATH or Android SDK locations. Install Platform Tools or set ADB=/path/to/adb."
 command -v curl >/dev/null 2>&1 || fail "curl is required for backend checks."
 
 COMPOSE=(docker compose)
@@ -104,17 +100,21 @@ while ((SECONDS <= deadline)); do
   ready_response="$(curl -sS --connect-timeout 2 --max-time 4 -w '\n%{http_code}' "$READY_URL" 2>/dev/null || true)"
   ready_status="${ready_response##*$'\n'}"
   ready_body="${ready_response%$'\n'*}"
+  api_version_match=0
+  grep -Eq '"api_version"[[:space:]]*:[[:space:]]*"1"' <<< "$ready_body" && api_version_match=1 || true
   compose_healthy=1
   if ((DOCKER_READY == 1)); then
     services_state="$("${COMPOSE[@]}" ps --format '{{.Service}}|{{.Health}}|{{.State}}' api db mlflow 2>&1 || true)"
     for service in db mlflow api; do grep -Fqx "$service|healthy|running" <<< "$services_state" || compose_healthy=0; done
   fi
-  if [[ "$root_status" == 200 && "$docs_status" == 200 && "$root_body" == *"Autonomous ML Engineer API is running!"* && "$ready_status" == 200 && "$ready_body" == *'"service":"autonomousml-api"'* && "$ready_body" == *'"database":"available"'* ]] && ((compose_healthy == 1)); then break; fi
+  if [[ "$root_status" == 200 && "$docs_status" == 200 && "$root_body" == *"Autonomous ML Engineer API is running!"* && "$ready_status" == 200 && "$ready_body" == *'"service":"autonomousml-api"'* && "$ready_body" == *'"database":"available"'* ]] && ((api_version_match == 1 && compose_healthy == 1)); then break; fi
   sleep 2
 done
 [[ "$root_status" == 200 && "$root_body" == *"Autonomous ML Engineer API is running!"* ]] || fail "FastAPI root health response was not verified at $API_URL (last HTTP status: ${root_status:-no response}). Use --start-backend or inspect API logs."
 [[ "$docs_status" == 200 ]] || fail "FastAPI docs did not return HTTP 200 at $DOCS_URL (last status: ${docs_status:-no response}). Inspect API startup logs."
-[[ "$ready_status" == 200 && "$ready_body" == *'"service":"autonomousml-api"'* && "$ready_body" == *'"database":"available"'* ]] || fail "AutonomousML readiness was not verified at $READY_URL (last HTTP status: ${ready_status:-no response}; body: ${ready_body:-empty}). Check the API and database health."
+api_version_match=0
+grep -Eq '"api_version"[[:space:]]*:[[:space:]]*"1"' <<< "$ready_body" && api_version_match=1 || true
+[[ "$ready_status" == 200 && "$ready_body" == *'"service":"autonomousml-api"'* && "$ready_body" == *'"database":"available"'* ]] && ((api_version_match == 1)) || fail "AutonomousML readiness (API version 1) was not verified at $READY_URL (last HTTP status: ${ready_status:-no response}; body: ${ready_body:-empty}). Check the API and database health."
 ((compose_healthy == 1)) || fail "Compose services did not all become healthy within ${WAIT_SECONDS}s:\n$services_state\nInspect: docker compose logs --tail=100 db mlflow api"
 note "Host API ready: root HTTP $root_status; docs HTTP $docs_status."
 
@@ -126,27 +126,6 @@ if ((DOCKER_READY == 1)); then
   published_port="$("${COMPOSE[@]}" port api 8000 2>&1)" || fail "Could not inspect host port mapping: $published_port"
   grep -Fq ':8000' <<< "$published_port" || fail "API host port 8000 is not published: $published_port"
   note "Docker services healthy (api/db/mlflow); API published on $published_port."
-fi
-
-detect_lan_ip() {
-  if [[ "$(uname -s)" == Darwin* ]] && command -v route >/dev/null 2>&1 && command -v ipconfig >/dev/null 2>&1; then
-    local interface
-    interface="$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')"
-    [[ -z "$interface" ]] || ipconfig getifaddr "$interface" 2>/dev/null || true
-  elif command -v ip >/dev/null 2>&1; then
-    ip route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}'
-  fi
-}
-LAN_IP="$(detect_lan_ip | head -n 1)"
-if [[ -n "$LAN_IP" ]]; then
-  note "Local Wi-Fi mode (same trusted network): http://${LAN_IP}:${PORT}/"
-  note "Configure this URL in the Android Account > Developer connection settings. The Mac IP may change between networks."
-else
-  note "Local LAN address could not be detected; check the Mac's active network interface."
-fi
-if ((LAN_ONLY == 1)); then
-  note "LAN connectivity setup verified; no ADB device was required."
-  exit 0
 fi
 
 device_listing="$("$ADB_BIN" devices -l 2>&1)" || fail "ADB could not list devices. Check ADB server and authorization:\n$device_listing"
@@ -189,5 +168,5 @@ for serial in "${selected_serials[@]}"; do
   note "Device $serial ($device_type): reverse tcp:$PORT -> tcp:$PORT verified; device TCP probe passed."
 done
 
-note "CONNECTIVITY READY: $API_URL returned HTTP 200 and every selected device reaches the forwarded port."
-note "Use Android Studio run configuration 'app (with backend setup)' or rerun this script after reconnect/reboot."
+note "CONNECTIVITY READY: API version 1 is ready at $API_URL and every selected device has its own verified reverse mapping."
+note "Run Android Studio configuration 'app (with backend setup)' or run the optional watcher for installed-app reopen/reconnect recovery."

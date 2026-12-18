@@ -79,7 +79,7 @@ Responsibilities:
 - Run prediction through the saved model's backend-provided feature schema; submit retraining using saved source/configuration defaults.
 - Do not duplicate dataset management, preprocessing, initial pipeline configuration, candidate comparison, drift analytics, or inference logic on Android.
 - Keep every action synchronized with the web application through the shared backend. Android lifecycle notifications are in-app backend events; do not claim closed-app delivery unless verified push infrastructure is added.
-- Route all Android API traffic through the shared `BackendConnectionManager`/Retrofit transport. Debug builds may use USB reverse at `127.0.0.1` or an explicitly configured trusted LAN URL; release builds use only the configured HTTPS backend. Verify `/health/ready` service identity and database readiness before sending authenticated requests. Host-side ADB tooling stays outside the app; never scan arbitrary LAN hosts or let the app execute host commands.
+- Route all Android API traffic through the shared `BackendConnectionManager`/Retrofit transport. Every debug build uses the fixed `http://127.0.0.1:8000/` URL and per-serial ADB reverse mappings for both emulators and physical devices. There is no LAN mode or fallback. Release builds use only the configured HTTPS backend. Verify `/health/ready` service identity, API version, and database readiness before sending authenticated requests. Host-side ADB tooling stays outside the app; never let the app execute host commands.
 
 ---
 

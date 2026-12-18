@@ -22,12 +22,27 @@ class DeviceSnapshotTests(unittest.TestCase):
 
     @patch("scripts.android_debug_watcher.subprocess.run", return_value=CompletedProcess([], 0))
     def test_authorized_connect_event_runs_setup_once_and_state_only_change_does_not(self, run_setup):
-        first = handle_snapshot("/sdk/adb", {"Vivo123": "device"}, None)
-        second = handle_snapshot("/sdk/adb", {"Vivo123": "device"}, first)
+        first = handle_snapshot("/sdk/adb", {"Vivo123": "device", "emulator-5554": "device"}, None)
+        second = handle_snapshot("/sdk/adb", {"Vivo123": "device", "emulator-5554": "device"}, first)
 
         self.assertEqual(first, second)
         run_setup.assert_called_once()
-        self.assertIn("Vivo123", run_setup.call_args.args[0])
+        command = run_setup.call_args.args[0]
+        self.assertIn("Vivo123", command)
+        self.assertIn("emulator-5554", command)
+
+    @patch("scripts.android_debug_watcher.subprocess.run", return_value=CompletedProcess([], 0))
+    def test_periodic_verification_repairs_mapping_removed_while_device_stays_online(self, run_setup):
+        devices = {"Vivo123": "device", "emulator-5554": "device"}
+        signature = handle_snapshot("/sdk/adb", devices, None)
+        run_setup.reset_mock()
+
+        handle_snapshot("/sdk/adb", devices, signature, force_verify=True)
+
+        run_setup.assert_called_once()
+        command = run_setup.call_args.args[0]
+        self.assertIn("Vivo123", command)
+        self.assertIn("emulator-5554", command)
 
     @patch("scripts.android_debug_watcher.subprocess.run")
     def test_unauthorized_device_does_not_run_forwarding_setup(self, run_setup):

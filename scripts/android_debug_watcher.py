@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import plistlib
 import select
@@ -61,10 +62,16 @@ def selected_authorized_devices(devices: dict[str, str]) -> list[str]:
     return sorted(serial for serial, state in devices.items() if state == "device")
 
 
-def handle_snapshot(adb: str, devices: dict[str, str], previous: tuple[str, ...] | None) -> tuple[str, ...]:
+def handle_snapshot(
+    adb: str,
+    devices: dict[str, str],
+    previous: tuple[str, ...] | None,
+    *,
+    force_verify: bool = False,
+) -> tuple[str, ...]:
     current = tuple(selected_authorized_devices(devices))
     signature = tuple(sorted(f"{serial}\t{state}" for serial, state in devices.items()))
-    if previous == signature:
+    if previous == signature and not force_verify:
         return signature
     for serial, state in sorted(devices.items()):
         if state == "unauthorized":
@@ -76,12 +83,15 @@ def handle_snapshot(adb: str, devices: dict[str, str], previous: tuple[str, ...]
         return signature
 
     previous_online = tuple(sorted(item.split("\t", 1)[0] for item in (previous or ()) if item.endswith("\tdevice")))
-    if previous is not None and current == previous_online:
+    if previous is not None and current == previous_online and not force_verify:
         return signature
 
-    log(f"Authorized device set changed: {', '.join(current)}; checking backend and restoring reverse mappings.")
+    reason = "periodic mapping verification" if force_verify else "authorized device set changed"
+    log(f"{reason}: {', '.join(current)}; checking backend and restoring per-device reverse mappings.")
     for attempt in range(3):
-        command = ["bash", str(SETUP), "--start-backend", "--wait-seconds", "30"]
+        # The watcher repairs the device-to-host path; it does not start or
+        # restart Docker services behind the developer's back.
+        command = ["bash", str(SETUP), "--wait-seconds", "30"]
         for serial in current:
             command.extend(("--serial", serial))
         try:
@@ -108,6 +118,14 @@ def stop_handler(_signum, _frame) -> None:
 def watch() -> int:
     signal.signal(signal.SIGTERM, stop_handler)
     signal.signal(signal.SIGINT, stop_handler)
+    lock_path = Path("/tmp/autonomousml-android-debug-watcher.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_file = lock_path.open("a+")
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log("Another watcher instance is already running; exiting this instance.")
+        return 0
     backoff = 2
     while not STOP:
         adb = find_adb()
@@ -127,10 +145,25 @@ def watch() -> int:
             backoff = 2
             previous: tuple[str, ...] | None = None
             snapshot: list[str] = []
+            next_mapping_check = time.monotonic() + 30
             assert process.stdout is not None
             while not STOP and process.poll() is None:
-                ready, _, _ = select.select([process.stdout], [], [], 1.0)
+                timeout = max(0.1, min(5.0, next_mapping_check - time.monotonic()))
+                ready, _, _ = select.select([process.stdout], [], [], timeout)
                 if not ready:
+                    if time.monotonic() >= next_mapping_check:
+                        device_result = subprocess.run(
+                            [adb, "devices", "-l"],
+                            check=False,
+                            capture_output=True,
+                            text=True,
+                        )
+                        if device_result.returncode == 0:
+                            current_devices = parse_device_snapshot(device_result.stdout.splitlines())
+                            previous = handle_snapshot(adb, current_devices, previous, force_verify=True)
+                        else:
+                            log(f"Could not periodically inspect ADB devices (exit {device_result.returncode}).")
+                        next_mapping_check = time.monotonic() + 30
                     continue
                 raw_line = process.stdout.readline()
                 if raw_line == "":
@@ -141,6 +174,7 @@ def watch() -> int:
                 elif snapshot:
                     previous = handle_snapshot(adb, parse_device_snapshot(snapshot), previous)
                     snapshot.clear()
+                    next_mapping_check = time.monotonic() + 30
             if snapshot and not STOP:
                 previous = handle_snapshot(adb, parse_device_snapshot(snapshot), previous)
             if process.poll() is None:
@@ -205,11 +239,21 @@ def launch_agent_action(action: str) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", choices=("--run", "--install", "--uninstall", "--status"), default="--run")
-    action = parser.parse_args().action
-    if action == "--run":
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--install", action="store_true", help="Install and load the optional macOS LaunchAgent.")
+    actions.add_argument("--uninstall", action="store_true", help="Unload and remove the optional macOS LaunchAgent.")
+    actions.add_argument("--status", action="store_true", help="Show optional LaunchAgent status.")
+    parser.add_argument("--run", action="store_true", help="Run the device-event watcher in the foreground (default).")
+    args = parser.parse_args()
+    if args.install:
+        return launch_agent_action("install")
+    if args.uninstall:
+        return launch_agent_action("uninstall")
+    if args.status:
+        return launch_agent_action("status")
+    if args.run or not (args.install or args.uninstall or args.status):
         return watch()
-    return launch_agent_action(action.removeprefix("--"))
+    return 0
 
 
 if __name__ == "__main__":

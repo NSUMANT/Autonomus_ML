@@ -39,7 +39,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
-import com.autonomousml.engine.BuildConfig
 import com.autonomousml.engine.data.remote.BackendConnectionManager
 import com.autonomousml.engine.data.remote.BackendConnectionStatus
 import android.Manifest
@@ -74,7 +73,6 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
                     monitoringViewModel: MonitoringViewModel = viewModel()) {
     var tab by rememberSaveable { mutableStateOf(if (initialJobId != null) WorkspaceTab.Training else WorkspaceTab.Home) }
     var showAccount by rememberSaveable { mutableStateOf(false) }
-    var showDeveloperConnection by rememberSaveable { mutableStateOf(false) }
     val state by monitoringViewModel.state.collectAsStateWithLifecycle()
     val connection by BackendConnectionManager.state.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -175,14 +173,10 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(user.username, fontWeight = FontWeight.SemiBold)
                 Text(user.email, color = Palette.Muted)
-                if (BuildConfig.DEBUG) TextButton(onClick = { showAccount = false; showDeveloperConnection = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("DEVELOPER CONNECTION", style = MaterialTheme.typography.labelSmall)
-                }
             }
         },
         confirmButton = { TextButton(onClick = { showAccount = false; onSignOut() }) { Text("Sign out") } },
         dismissButton = { TextButton(onClick = { showAccount = false }) { Text("Close") } })
-    if (showDeveloperConnection && BuildConfig.DEBUG) BackendConnectionSettingsDialog { showDeveloperConnection = false }
 }
 
 @Composable private fun HomePage(user: UserDto, state: MonitoringUiState, refresh: () -> Unit, showModels: () -> Unit, showTraining: () -> Unit) {

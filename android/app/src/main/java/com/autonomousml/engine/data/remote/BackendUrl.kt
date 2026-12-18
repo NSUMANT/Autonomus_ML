@@ -4,6 +4,8 @@ import java.net.URI
 
 /** Single validated source for the API URL shared by account and monitoring services. */
 internal object BackendUrl {
+    const val DEBUG_USB_ENDPOINT = "http://127.0.0.1:8000/"
+
     fun resolve(configuredUrl: String): String {
         val value = configuredUrl.trim()
         val uri = try {
