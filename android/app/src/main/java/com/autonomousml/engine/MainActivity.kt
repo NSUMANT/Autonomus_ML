@@ -1,7 +1,11 @@
 package com.autonomousml.engine
 
 import android.os.Bundle
+import android.graphics.Color
+import androidx.lifecycle.lifecycleScope
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
@@ -18,10 +22,13 @@ import com.autonomousml.engine.auth.AuthenticationScreen
 import com.autonomousml.engine.auth.SecureSessionStore
 import com.autonomousml.engine.auth.SessionRecoveryScreen
 import com.autonomousml.engine.auth.WorkspaceScreen
+import com.autonomousml.engine.data.remote.BackendConnectionManager
 import com.autonomousml.engine.ui.theme.AutonomousMlTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val authViewModel: AuthViewModel by viewModels()
+    private var initialRestoreStarted = false
     private var trainingJobId by mutableStateOf<String?>(null)
     private var notificationId by mutableStateOf<String?>(null)
 
@@ -32,14 +39,34 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        authViewModel.retrySessionOnForeground()
+        BackendConnectionManager.startForegroundRecovery()
+        if (initialRestoreStarted) {
+            lifecycleScope.launch {
+                if (BackendConnectionManager.checkConnection().connected) authViewModel.retrySessionOnForeground()
+            }
+        }
+    }
+
+    override fun onStop() {
+        BackendConnectionManager.stopForegroundRecovery()
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BackendConnectionManager.initialize(applicationContext)
+        val systemBarSurface = Color.rgb(250, 250, 248)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(systemBarSurface, systemBarSurface),
+            navigationBarStyle = SystemBarStyle.light(systemBarSurface, systemBarSurface),
+        )
         trainingJobId = intent.getStringExtra(EXTRA_TRAINING_JOB_ID)
         notificationId = intent.getStringExtra(EXTRA_NOTIFICATION_ID)
-        authViewModel.restoreSession(SecureSessionStore(applicationContext))
+        lifecycleScope.launch {
+            BackendConnectionManager.checkConnection()
+            authViewModel.restoreSession(SecureSessionStore(applicationContext))
+            initialRestoreStarted = true
+        }
         setContent {
             val state by authViewModel.state.collectAsStateWithLifecycle()
             val user = state.user
@@ -50,7 +77,13 @@ class MainActivity : ComponentActivity() {
                 } else if (user == null && accessToken != null) {
                     SessionRecoveryScreen(
                         message = state.errorMessage ?: "Could not restore your saved session.",
-                        onRetry = { authViewModel.restoreSession(SecureSessionStore(applicationContext)) },
+                        onRetry = {
+                            lifecycleScope.launch {
+                                if (BackendConnectionManager.checkConnection().connected) {
+                                    authViewModel.restoreSession(SecureSessionStore(applicationContext))
+                                }
+                            }
+                        },
                         onSignOut = authViewModel::signOut,
                     )
                 } else if (user == null || accessToken == null) {

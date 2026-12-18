@@ -70,6 +70,14 @@ def list_monitoring_jobs(user: CurrentUser, db: DbSession) -> TrainingJobList:
     return TrainingJobList(items=rows, count=len(rows))
 
 
+@router.get("/jobs/android-history", response_model=TrainingJobList)
+def list_android_training_history(user: CurrentUser, db: DbSession) -> TrainingJobList:
+    rows = list(db.scalars(select(TrainingJob).where(
+        TrainingJob.user_id == user.id, TrainingJob.android_history_visible.is_(True)
+    ).options(selectinload(TrainingJob.experiments)).order_by(TrainingJob.created_at.desc())))
+    return TrainingJobList(items=rows, count=len(rows))
+
+
 @router.delete("/jobs/history")
 def clear_terminal_job_history(user: CurrentUser, db: DbSession) -> dict[str, int]:
     terminal = ("completed", "partially_completed", "failed", "cancelled")
@@ -83,6 +91,40 @@ def clear_terminal_job_history(user: CurrentUser, db: DbSession) -> dict[str, in
     ).values(monitoring_visible=False))
     db.commit()
     return {"cleared_count": int(result.rowcount or 0), "active_count": active_count}
+
+
+@router.delete("/jobs/android-history")
+def clear_android_training_history(user: CurrentUser, db: DbSession) -> dict[str, Any]:
+    terminal = ("completed", "partially_completed", "failed", "cancelled")
+    active = ("pending", "running", "cancelling")
+
+    # Capture one terminal-ID snapshot before the update. Jobs that are active in
+    # this snapshot are never dismissed, even if a worker completes concurrently.
+    terminal_ids = list(db.scalars(select(TrainingJob.id).where(
+        TrainingJob.user_id == user.id,
+        TrainingJob.android_history_visible.is_(True),
+        TrainingJob.status.in_(terminal),
+    )))
+    active_count = db.query(TrainingJob).filter(
+        TrainingJob.user_id == user.id,
+        TrainingJob.android_history_visible.is_(True),
+        TrainingJob.status.in_(active),
+    ).count()
+    cleared_ids: list[uuid.UUID] = []
+    if terminal_ids:
+        result = db.execute(update(TrainingJob).where(
+            TrainingJob.user_id == user.id,
+            TrainingJob.android_history_visible.is_(True),
+            TrainingJob.id.in_(terminal_ids),
+            TrainingJob.status.in_(terminal),
+        ).values(android_history_visible=False).returning(TrainingJob.id))
+        cleared_ids = list(result.scalars())
+    db.commit()
+    return {
+        "cleared_count": len(cleared_ids),
+        "active_count": active_count,
+        "cleared_job_ids": [str(job_id) for job_id in cleared_ids],
+    }
 
 
 @router.get("/notifications")

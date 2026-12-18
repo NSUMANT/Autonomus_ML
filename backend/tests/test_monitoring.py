@@ -144,6 +144,77 @@ def test_monitoring_history_clear_is_user_scoped_and_preserves_resources(client:
     assert client.delete("/monitoring/jobs/history", headers=foreign_headers).json()["cleared_count"] == 0
 
 
+def test_android_training_history_clear_is_persistent_scoped_and_independent(client: TestClient, register_and_login):
+    token, user = register_and_login("android-history-owner", "android-history-owner@example.com")
+    other_token, _ = register_and_login("android-history-other", "android-history-other@example.com")
+    dataset_id = _upload(client, token, "android-history.csv", _classification_csv())
+    headers = {"Authorization": f"Bearer {token}"}
+    foreign_headers = {"Authorization": f"Bearer {other_token}"}
+    saved_model = _train_saved_model(client, token, dataset_id)
+
+    active_ids = [uuid.uuid4() for _ in range(3)]
+    active_statuses = [JobStatus.pending, JobStatus.running, JobStatus.cancelling]
+    terminal_ids = [uuid.uuid4() for _ in range(4)]
+    terminal_statuses = [JobStatus.completed, JobStatus.partially_completed, JobStatus.failed, JobStatus.cancelled]
+    with database.SessionLocal() as db:
+        for job_id, status in zip(active_ids + terminal_ids, active_statuses + terminal_statuses):
+            db.add(TrainingJob(
+                id=job_id, user_id=uuid.UUID(user["id"]), dataset_id=uuid.UUID(dataset_id),
+                target_column="target", problem_type=ProblemType.classification,
+                preprocessing_enabled=False, preprocessing_config={}, algorithms=["Logistic Regression"],
+                status=status, job_type="initial",
+            ))
+        db.commit()
+
+    before = client.get("/monitoring/jobs/android-history", headers=headers).json()
+    notifications_before = client.get("/monitoring/notifications", headers=headers).json()["count"]
+    assert before["count"] == 8  # saved run + 3 active + 4 terminal
+    cleared = client.delete("/monitoring/jobs/android-history", headers=headers)
+    assert cleared.status_code == 200, cleared.text
+    response = cleared.json()
+    assert response["cleared_count"] == 5  # four synthetic terminal jobs and the saved model's run
+    assert response["active_count"] == 3
+    assert set(response["cleared_job_ids"]) == {str(item) for item in terminal_ids} | {
+        item["id"] for item in before["items"] if item["id"] not in {str(job_id) for job_id in active_ids + terminal_ids}
+    }
+
+    android_visible = client.get("/monitoring/jobs/android-history", headers=headers).json()
+    assert {item["id"] for item in android_visible["items"]} == {str(item) for item in active_ids}
+    # Android-only dismissal does not alter either the web monitoring view or Pipeline history.
+    assert client.get("/monitoring/jobs", headers=headers).json()["count"] == 8
+    assert client.get("/training/jobs", headers=headers).json()["count"] == 8
+    assert client.get("/monitoring/notifications", headers=headers).json()["count"] == notifications_before
+    assert client.get("/monitoring/jobs/android-history", headers=foreign_headers).json()["count"] == 0
+    assert client.delete("/monitoring/jobs/android-history", headers=foreign_headers).json()["cleared_count"] == 0
+
+    with database.SessionLocal() as db:
+        cleared_rows = list(db.query(TrainingJob).filter(TrainingJob.id.in_(terminal_ids + [
+            uuid.UUID(item_id) for item_id in response["cleared_job_ids"] if uuid.UUID(item_id) not in terminal_ids
+        ])).all())
+        assert all(row.android_history_visible is False and row.monitoring_visible is True for row in cleared_rows)
+        assert db.query(TrainingJob).filter(TrainingJob.user_id == uuid.UUID(user["id"])).count() == 8
+
+    # The saved model artifact/version and APIs do not depend on Android history visibility.
+    model_versions = client.get(f"/models/{saved_model['id']}/versions", headers=headers)
+    assert model_versions.status_code == 200 and model_versions.json()["versions"][0]["version_number"] == 1
+    schema = client.get(f"/models/{saved_model['id']}/prediction-schema", headers=headers).json()
+    row = {feature["name"]: (12 if feature["type"] == "number" else feature["categories"][0]) for feature in schema["features"]}
+    prediction = client.post(f"/models/{saved_model['id']}/predict", headers=headers, json={"rows": [row]})
+    assert prediction.status_code == 200, prediction.text
+    with database.SessionLocal() as db:
+        for job_id in active_ids:
+            db.get(TrainingJob, job_id).status = JobStatus.cancelled
+        db.commit()
+    retraining = client.post(f"/training/models/{saved_model['id']}/retrain", headers=headers,
+                             json={"algorithms": ["Logistic Regression"]})
+    assert retraining.status_code == 201, retraining.text
+    after_new_training = client.get("/monitoring/jobs/android-history", headers=headers).json()
+    visible_after_new_training = {item["id"] for item in after_new_training["items"]}
+    assert retraining.json()["id"] in visible_after_new_training
+    assert {str(item) for item in active_ids}.issubset(visible_after_new_training)
+    assert not ({str(item) for item in terminal_ids} & visible_after_new_training)
+
+
 def test_notification_and_activity_clear_are_independent_and_persistent(client: TestClient, register_and_login):
     token, _ = register_and_login("clear-events", "clear-events@example.com")
     dataset_id = _upload(client, token, "clear-events.csv", _classification_csv())

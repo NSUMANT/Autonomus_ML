@@ -11,10 +11,13 @@ import com.autonomousml.engine.data.remote.RetrainingRequestDto
 import com.autonomousml.engine.data.remote.SavedModelDto
 import com.autonomousml.engine.data.remote.ModelPredictionSchemaDto
 import com.autonomousml.engine.data.remote.PredictionResponseDto
+import com.autonomousml.engine.data.remote.ClearTrainingHistoryResultDto
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -59,6 +62,8 @@ class MonitoringViewModelTest {
     @Test fun terminalTrainingStatusesDoNotBlockNewTraining() {
         listOf("completed", "partially_completed", "failed", "cancelled").forEach { assertFalse(isActiveTrainingStatus(it)) }
         listOf("pending", "queued", "running", "cancelling").forEach { assertTrue(isActiveTrainingStatus(it)) }
+        listOf("completed", "partially_completed", "failed", "cancelled").forEach { assertTrue(isTerminalTrainingStatus(it)) }
+        listOf("pending", "queued", "running", "cancelling").forEach { assertFalse(isTerminalTrainingStatus(it)) }
     }
 
     @Test fun rapidRetrainingSubmissionIsGuardedAndRequestLockReleases() = runTest(dispatcher) {
@@ -125,6 +130,76 @@ class MonitoringViewModelTest {
         assertTrue(viewModel.state.value.notifications.isEmpty())
     }
 
+    @Test fun clearingTrainingHistoryKeepsActiveJobsAndPersistsOnRefresh() = runTest(dispatcher) {
+        val completed = MonitoringJobDto("completed", datasetId = "data", problemType = "classification", status = "completed", createdAt = "now")
+        val failed = MonitoringJobDto("failed", datasetId = "data", problemType = "classification", status = "failed", createdAt = "now")
+        val running = MonitoringJobDto("running", datasetId = "data", problemType = "classification", status = "running", createdAt = "now")
+        val cancelling = MonitoringJobDto("cancelling", datasetId = "data", problemType = "classification", status = "cancelling", createdAt = "now")
+        val repository = FakeMonitoringRepository(MonitoringSnapshot(jobs = MonitoringJobListDto(listOf(completed, failed, running, cancelling), 4)))
+        val viewModel = MonitoringViewModel(repository)
+
+        viewModel.refresh("token")
+        runCurrent()
+        viewModel.clearTrainingHistory("token")
+        advanceUntilIdle()
+
+        assertEquals(listOf("running", "cancelling"), viewModel.state.value.jobs.map { it.id })
+        assertEquals("Training history cleared.", viewModel.state.value.message)
+        assertEquals(2, repository.lastClearResult?.clearedCount)
+        viewModel.refresh("token")
+        runCurrent()
+        assertEquals(listOf("running", "cancelling"), viewModel.state.value.jobs.map { it.id })
+    }
+
+    @Test fun failedTrainingHistoryClearPreservesHistoryAndAllowsRetry() = runTest(dispatcher) {
+        val completed = MonitoringJobDto("completed", datasetId = "data", problemType = "classification", status = "completed", createdAt = "now")
+        val repository = FakeMonitoringRepository(MonitoringSnapshot(jobs = MonitoringJobListDto(listOf(completed), 1)), failHistoryClear = true)
+        val viewModel = MonitoringViewModel(repository)
+        viewModel.refresh("token"); runCurrent()
+
+        viewModel.clearTrainingHistory("token")
+        advanceUntilIdle()
+
+        assertEquals(listOf("completed"), viewModel.state.value.jobs.map { it.id })
+        assertTrue(viewModel.state.value.actionError?.contains("history clear failed") == true)
+        assertEquals(null, viewModel.state.value.activeAction)
+    }
+
+    @Test fun rapidClearAllTapsSubmitOneRequestAndReleaseTheActionLock() = runTest(dispatcher) {
+        val completed = MonitoringJobDto("completed", datasetId = "data", problemType = "classification", status = "completed", createdAt = "now")
+        val repository = FakeMonitoringRepository(MonitoringSnapshot(jobs = MonitoringJobListDto(listOf(completed), 1)))
+        val viewModel = MonitoringViewModel(repository)
+
+        viewModel.clearTrainingHistory("token")
+        viewModel.clearTrainingHistory("token")
+        advanceUntilIdle()
+        assertEquals(1, repository.clearHistoryCount)
+        assertEquals(null, viewModel.state.value.activeAction)
+
+        viewModel.clearTrainingHistory("token")
+        advanceUntilIdle()
+        assertEquals(2, repository.clearHistoryCount)
+    }
+
+    @Test fun oldPollingResponseCannotRestoreSessionsDismissedByClearAll() = runTest(dispatcher) {
+        val completed = MonitoringJobDto("completed", datasetId = "data", problemType = "classification", status = "completed", createdAt = "now")
+        val running = MonitoringJobDto("running", datasetId = "data", problemType = "classification", status = "running", createdAt = "now")
+        val oldSnapshot = MonitoringSnapshot(jobs = MonitoringJobListDto(listOf(completed, running), 2))
+        val repository = FakeMonitoringRepository(oldSnapshot)
+        val viewModel = MonitoringViewModel(repository)
+        viewModel.refresh("token"); runCurrent()
+
+        val staleResponse = CompletableDeferred<MonitoringSnapshot>()
+        repository.nextLoad = staleResponse
+        viewModel.refresh("token"); runCurrent()
+        viewModel.clearTrainingHistory("token"); runCurrent()
+        assertEquals(listOf("running"), viewModel.state.value.jobs.map { it.id })
+
+        staleResponse.complete(oldSnapshot)
+        runCurrent()
+        assertEquals(listOf("running"), viewModel.state.value.jobs.map { it.id })
+    }
+
     @Test fun candidateTrainingResponseDecodesPersistedExperimentMetrics() {
         val job = Gson().fromJson("""{"id":"job-1","dataset_id":"data-1","problem_type":"classification","status":"completed","created_at":"now","experiments":[{"id":"exp-1","algorithm":"Random Forest","status":"completed","metrics":{"accuracy":0.9,"confusion_matrix":[[1,0],[0,1]]},"execution_seconds":2.5,"model_artifact_path":"private/path"}]}""", MonitoringJobDto::class.java)
         assertEquals("exp-1", job.experiments.single().id)
@@ -149,14 +224,26 @@ class MonitoringViewModelTest {
         assertEquals(0.9, prediction.probabilityPairs?.first()?.last()?.probability ?: 0.0, 0.0001)
     }
 
-    private class FakeMonitoringRepository(private val snapshot: MonitoringSnapshot, private val failRetrain: Boolean = false) : MonitoringRepository() {
+    private class FakeMonitoringRepository(
+        private var snapshot: MonitoringSnapshot,
+        private val failRetrain: Boolean = false,
+        private val failHistoryClear: Boolean = false,
+    ) : MonitoringRepository() {
         var receivedToken: String? = null
         var retrainCount = 0
         var modelResponse = emptyList<SavedModelDto>()
         var modelFetchCount = 0
         var saveCount = 0
+        var clearHistoryCount = 0
+        var lastClearResult: ClearTrainingHistoryResultDto? = null
+        var nextLoad: Deferred<MonitoringSnapshot>? = null
         override suspend fun load(token: String): MonitoringSnapshot {
             receivedToken = token
+            val pending = nextLoad
+            if (pending != null) {
+                nextLoad = null
+                return pending.await()
+            }
             return snapshot
         }
         override suspend fun retrain(token: String, modelId: String, request: RetrainingRequestDto): MonitoringJobDto {
@@ -179,5 +266,13 @@ class MonitoringViewModelTest {
         override suspend fun markAllRead(token: String) = mapOf("updated_count" to 1)
         override suspend fun clearNotification(token: String, eventId: String) = mapOf("cleared" to true)
         override suspend fun clearNotifications(token: String) = mapOf("cleared_count" to 1)
+        override suspend fun clearAndroidTrainingHistory(token: String): ClearTrainingHistoryResultDto {
+            clearHistoryCount++
+            if (failHistoryClear) throw IllegalStateException("history clear failed")
+            val currentJobs = snapshot.jobs?.items.orEmpty()
+            val cleared = currentJobs.filter { isTerminalTrainingStatus(it.status) }.map { it.id }
+            snapshot = snapshot.copy(jobs = snapshot.jobs?.copy(items = currentJobs.filterNot { it.id in cleared }, count = currentJobs.count { it.id !in cleared }))
+            return ClearTrainingHistoryResultDto(cleared.size, currentJobs.count { isActiveTrainingStatus(it.status) }, cleared).also { lastClearResult = it }
+        }
     }
 }

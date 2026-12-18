@@ -50,6 +50,12 @@ data class TrainingCandidateDto(
 
 data class MonitoringJobListDto(val items: List<MonitoringJobDto> = emptyList(), val count: Int = 0)
 
+data class ClearTrainingHistoryResultDto(
+    @SerializedName("cleared_count") val clearedCount: Int = 0,
+    @SerializedName("active_count") val activeCount: Int = 0,
+    @SerializedName("cleared_job_ids") val clearedJobIds: List<String> = emptyList(),
+)
+
 data class ModelVersionDto(
     val id: String,
     @SerializedName("version_number") val versionNumber: Int,
@@ -157,7 +163,10 @@ data class RetrainingRequestDto(
 )
 
 interface MonitoringApiService {
-    @GET("monitoring/jobs") suspend fun jobs(@Header("Authorization") authorization: String): MonitoringJobListDto
+    @GET("monitoring/jobs/android-history") suspend fun androidTrainingHistory(@Header("Authorization") authorization: String): MonitoringJobListDto
+    @retrofit2.http.DELETE("monitoring/jobs/android-history") suspend fun clearAndroidTrainingHistory(
+        @Header("Authorization") authorization: String,
+    ): ClearTrainingHistoryResultDto
     @POST("training/jobs/{job_id}/cancel") suspend fun cancelJob(@Header("Authorization") authorization: String, @Path("job_id") jobId: String): MonitoringJobDto
     @GET("models") suspend fun models(@Header("Authorization") authorization: String): SavedModelListDto
     @POST("models") suspend fun saveCandidate(
@@ -219,7 +228,7 @@ open class MonitoringRepository(private val service: MonitoringApiService = crea
         }
 
         val header = auth(token)
-        val jobs = fetch("Jobs") { callApi { service.jobs(header) } }
+        val jobs = fetch("Jobs") { callApi { service.androidTrainingHistory(header) } }
         val models = fetch("Models") { callApi { service.models(header) } }
         val datasets = fetch("Datasets") { callApi { service.datasets(header) } }
         val algorithms = fetch("Algorithms") { callApi { service.algorithms(header) } }
@@ -240,6 +249,7 @@ open class MonitoringRepository(private val service: MonitoringApiService = crea
     open suspend fun clearNotification(token: String, eventId: String) = callApi { service.clearNotification(auth(token), eventId) }
     open suspend fun clearNotifications(token: String) = callApi { service.clearNotifications(auth(token)) }
     open suspend fun cancelJob(token: String, jobId: String) = callApi { service.cancelJob(auth(token), jobId) }
+    open suspend fun clearAndroidTrainingHistory(token: String) = callApi { service.clearAndroidTrainingHistory(auth(token)) }
     open suspend fun predictionSchema(token: String, modelId: String) = callApi { service.predictionSchema(auth(token), modelId) }
     open suspend fun predict(token: String, modelId: String, row: Map<String, Any>) = callApi {
         service.predict(auth(token), modelId, PredictionRequestDto(listOf(row)))

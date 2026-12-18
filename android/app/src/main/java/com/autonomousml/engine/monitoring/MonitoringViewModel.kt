@@ -63,6 +63,7 @@ fun displayJobStatus(status: String): String = when (status.lowercase()) {
 }
 
 fun isActiveTrainingStatus(status: String): Boolean = status.trim().lowercase() in setOf("queued", "pending", "running", "cancelling")
+fun isTerminalTrainingStatus(status: String): Boolean = status.trim().lowercase() in setOf("completed", "partially_completed", "failed", "cancelled", "canceled")
 
 class MonitoringViewModel(private val repository: MonitoringRepository = MonitoringRepository()) : ViewModel() {
     private val _state = MutableStateFlow(MonitoringUiState())
@@ -71,6 +72,7 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
     private var pollingJob: Job? = null
     private var activeToken: String? = null
     private var refreshGeneration = 0L
+    private var jobsRequestGeneration = 0L
     private var modelsRequestGeneration = 0L
     private var notificationsRequestGeneration = 0L
     private val actionLock = AtomicBoolean(false)
@@ -81,6 +83,7 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
             pollingJob?.cancel()
             activeToken = token
             _state.value = MonitoringUiState()
+            jobsRequestGeneration += 1
         }
         if (pollingJob?.isActive == true) return
         pollingJob = viewModelScope.launch {
@@ -102,6 +105,7 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
         if (activeToken != token) {
             activeToken = token
             refreshGeneration += 1
+            jobsRequestGeneration += 1
             _state.value = MonitoringUiState()
         }
         viewModelScope.launch { refreshNow(token) }
@@ -142,6 +146,7 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
     private suspend fun refreshNow(token: String) {
         if (!refreshMutex.tryLock()) return
         val generation = refreshGeneration
+        val jobsGeneration = ++jobsRequestGeneration
         val modelGeneration = ++modelsRequestGeneration
         val notificationsGeneration = ++notificationsRequestGeneration
         try {
@@ -152,7 +157,7 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
             val dataPresent = snapshot.jobs != null || snapshot.models != null || snapshot.datasets != null || snapshot.notifications != null
             _state.update { old ->
                 old.copy(
-                    jobs = snapshot.jobs?.items ?: old.jobs,
+                    jobs = snapshot.jobs?.items?.takeIf { jobsGeneration == jobsRequestGeneration } ?: old.jobs,
                     models = snapshot.models?.items?.takeIf { modelGeneration == modelsRequestGeneration }?.let(::sortModels) ?: old.models,
                     datasets = snapshot.datasets?.items ?: old.datasets,
                     algorithms = snapshot.algorithms ?: old.algorithms,
@@ -207,6 +212,18 @@ class MonitoringViewModel(private val repository: MonitoringRepository = Monitor
         notificationsRequestGeneration += 1
         repository.clearNotifications(token)
         _state.update { it.copy(notifications = emptyList()) }
+    }
+
+    fun clearTrainingHistory(token: String) = action("clear-training-history") {
+        val result = repository.clearAndroidTrainingHistory(token)
+        val clearedIds = result.clearedJobIds.toSet()
+        jobsRequestGeneration += 1
+        _state.update { current ->
+            current.copy(
+                jobs = current.jobs.filterNot { it.id in clearedIds },
+                message = if (result.clearedCount > 0) "Training history cleared." else "No completed training sessions to clear.",
+            )
+        }
     }
 
     fun saveCandidate(token: String, candidateId: String, name: String) = action("save:$candidateId") {

@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import okhttp3.Request
 
 class BackendUrlTest {
     @Test fun addsRetrofitTrailingSlash() {
@@ -20,6 +21,29 @@ class BackendUrlTest {
         assertThrows(IllegalArgumentException::class.java) { BackendUrl.resolve("ftp://api.example.com") }
         assertThrows(IllegalArgumentException::class.java) { BackendUrl.resolve("https://user:secret@api.example.com") }
         assertThrows(IllegalArgumentException::class.java) { BackendUrl.resolve("https://api.example.com?token=x") }
+    }
+
+    @Test fun endpointSwitchRebasesEveryRetrofitRequestWithoutLosingPathOrQuery() {
+        val request = Request.Builder().url("http://127.0.0.1:8000/models/abc/predict?version=2").build().url()
+        val rebased = rebaseBackendRequestUrl(request, "http://192.168.1.44:8000/")
+        assertEquals("http://192.168.1.44:8000/models/abc/predict?version=2", rebased.toString())
+    }
+
+    @Test fun parsesTheFastApiReadinessContractAndRejectsUntrustedOrIncompatibleResponses() {
+        val valid = """{"status":"ready","service":"autonomousml-api","api_version":"1","dependencies":{"database":"available"}}"""
+        assertTrue(validateReadinessResponse(valid).ready)
+        val compatibleLegacy = """{"status":"ready","service":"autonomousml-api","dependencies":{"database":"available"}}"""
+        assertTrue(validateReadinessResponse(compatibleLegacy).ready)
+
+        val wrongService = valid.replace("autonomousml-api", "other-service")
+        assertEquals(BackendVerificationIssue.IdentityMismatch, validateReadinessResponse(wrongService).issue)
+
+        val wrongVersion = valid.replace("\"api_version\":\"1\"", "\"api_version\":\"2\"")
+        assertEquals(BackendVerificationIssue.IncompatibleVersion, validateReadinessResponse(wrongVersion).issue)
+
+        val databaseUnavailable = valid.replace("available", "unavailable")
+        assertEquals(BackendVerificationIssue.BackendNotReady, validateReadinessResponse(databaseUnavailable).issue)
+        assertEquals(BackendVerificationIssue.InvalidResponse, validateReadinessResponse("not-json").issue)
     }
 
     @Test fun explainsCommonConnectionFailures() {

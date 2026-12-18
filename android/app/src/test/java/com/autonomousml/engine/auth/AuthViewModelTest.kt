@@ -7,6 +7,8 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,6 +18,7 @@ import org.junit.Test
 import com.autonomousml.engine.data.remote.AccountRepository
 import com.autonomousml.engine.data.remote.AuthResponse
 import com.autonomousml.engine.data.remote.UserDto
+import com.autonomousml.engine.data.remote.BackendCheckResult
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AuthViewModelTest {
@@ -34,7 +37,7 @@ class AuthViewModelTest {
     @Test
     fun signInRejectsInvalidEmailWithoutAuthenticating() {
         val repository = FakeAccountRepository()
-        val viewModel = AuthViewModel(repository)
+        val viewModel = AuthViewModel(repository) { BackendCheckResult(true) }
 
         viewModel.signIn("not-an-email", "password")
 
@@ -46,7 +49,7 @@ class AuthViewModelTest {
     @Test
     fun registrationRejectsMismatchedPasswords() {
         val repository = FakeAccountRepository()
-        val viewModel = AuthViewModel(repository)
+        val viewModel = AuthViewModel(repository) { BackendCheckResult(true) }
 
         viewModel.register("Sam", "sam@example.com", "secret123", "different")
 
@@ -57,7 +60,7 @@ class AuthViewModelTest {
 
     @Test
     fun successfulApiLoginLoadsCurrentUserAndSignOutClearsSession() = runTest(dispatcher) {
-        val viewModel = AuthViewModel(FakeAccountRepository())
+        val viewModel = AuthViewModel(FakeAccountRepository()) { BackendCheckResult(true) }
 
         viewModel.signIn("sam@example.com", "strong-password")
         runCurrent()
@@ -69,6 +72,55 @@ class AuthViewModelTest {
         assertNull(viewModel.state.value.user)
         assertNull(viewModel.state.value.accessToken)
         assertEquals(AuthMode.SignIn, viewModel.state.value.mode)
+    }
+
+    @Test
+    fun signInWaitsForReadinessBeforeSendingCredentials() = runTest(dispatcher) {
+        val repository = FakeAccountRepository()
+        val verification = CompletableDeferred<BackendCheckResult>()
+        val viewModel = AuthViewModel(repository) { verification.await() }
+
+        viewModel.signIn("sam@example.com", "strong-password")
+        runCurrent()
+
+        assertEquals(0, repository.loginCalls)
+        assertEquals(true, viewModel.state.value.isLoading)
+        assertEquals(true, viewModel.state.value.isVerifyingConnection)
+
+        verification.complete(BackendCheckResult(true))
+        advanceUntilIdle()
+        assertEquals(1, repository.loginCalls)
+        assertEquals("Sam", viewModel.state.value.user?.username)
+    }
+
+    @Test
+    fun failedReadinessPreventsLoginAndShowsConnectionFailure() = runTest(dispatcher) {
+        val repository = FakeAccountRepository()
+        val viewModel = AuthViewModel(repository) {
+            BackendCheckResult(false, "USB backend connection unavailable.")
+        }
+
+        viewModel.signIn("sam@example.com", "strong-password")
+        advanceUntilIdle()
+
+        assertEquals(0, repository.loginCalls)
+        assertEquals("USB backend connection unavailable.", viewModel.state.value.errorMessage)
+        assertEquals(false, viewModel.state.value.isLoading)
+    }
+
+    @Test
+    fun rapidSignInClicksSubmitOnlyOnceWhileReadinessIsPending() = runTest(dispatcher) {
+        val repository = FakeAccountRepository()
+        val verification = CompletableDeferred<BackendCheckResult>()
+        val viewModel = AuthViewModel(repository) { verification.await() }
+
+        viewModel.signIn("sam@example.com", "strong-password")
+        viewModel.signIn("sam@example.com", "strong-password")
+        runCurrent()
+        verification.complete(BackendCheckResult(true))
+        advanceUntilIdle()
+
+        assertEquals(1, repository.loginCalls)
     }
 
     private class FakeAccountRepository : AccountRepository {

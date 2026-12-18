@@ -80,105 +80,77 @@ The browser uses the same-origin `/api` path. `VITE_API_PROXY_TARGET` defaults t
 
 Android is the lightweight companion for Home, saved Models, Training activity, and Notifications. It supports authenticated model prediction using the backend's feature schema and retraining using the saved model's source dataset and configuration. Account settings remain available. Initial pipeline configuration, dataset/preprocessing management, candidate comparison, and drift analytics stay in the web application; Android does not run an ML inference engine or a separate copy of training logic. Training and notification state is read from the shared backend.
 
-The Models screen refreshes the authenticated backend collection on entry and on demand. It replaces the whole list only after a successful fetch, deduplicates by model ID, sorts by the newest saved version, and keeps the previous list visible on failure. Training Activity shows each persisted candidate's allow-listed scalar metrics and lets the user save a completed candidate through the same artifact-checked, duplicate-protected `POST /models` endpoint used by web. Saving never retrains a candidate. Notifications support mark read, mark all read, individual dismissal, and confirmed clear all; backend visibility flags preserve audit events and prevent dismissed alerts from returning.
+The Models screen refreshes the authenticated backend collection on entry and on demand. It replaces the whole list only after a successful fetch, deduplicates by model ID, sorts by the newest saved version, and keeps the previous list visible on failure. Training Activity shows each persisted candidate's allow-listed scalar metrics and lets the user save a completed candidate through the same artifact-checked, duplicate-protected `POST /models` endpoint used by web. Saving never retrains a candidate. Its confirmed Clear All action dismisses only terminal jobs from the Android Training Activity using a separate per-user persisted visibility flag; jobs, experiments, artifacts, saved models, notifications, and web monitoring visibility remain unchanged, and active jobs are retained. Notifications support mark read, mark all read, individual dismissal, and confirmed clear all; backend visibility flags preserve audit events and prevent dismissed alerts from returning.
 
 Android also posts native Android notifications for newly observed training lifecycle events while the authenticated app is open and synchronizing. Drift events are excluded. The notification channel is `Training updates`; Android 13+ permission is requested and permission denial leaves in-app notifications available. Event IDs deduplicate notifications, and tapping one opens Training Activity focused on its job. Polling is stopped while the app is backgrounded. **Closed-app/background push delivery is not implemented or verified:** this repository contains no Firebase Android configuration, device-token registration API, Firebase Admin sender, or service credentials. Do not treat these local native notifications as FCM. Completing push requires a Firebase project and Android app entry for `com.autonomousml.engine`, placing the downloaded `google-services.json` in `android/app/`, adding the Google Services/Firebase Messaging Android integration and token refresh registration, adding an authenticated backend device-token register/unregister API plus a Firebase Admin event dispatcher, and setting the server's `GOOGLE_APPLICATION_CREDENTIALS` to a mounted service-account secret path. Keep the service account JSON outside the repository and APK. Credentials alone will not enable push until the missing token and sender code is added and tested.
 
-#### Backend connectivity setup
+#### Android visual design
 
-Debug builds default to `http://127.0.0.1:8000/`. The same URL works on physical devices and emulators after ADB reverse forwarding maps the device loopback port to the Mac. No source edits or per-device APK variants are needed. All Android API services share one Retrofit factory and validated URL; release builds retain HTTPS-only policy, while cleartext is enabled only in the debug manifest.
+The Android client uses an editorial scientific visual system: warm off-white surfaces, near-black primary actions and text, thin dividers, a serif display face, readable sans-serif body text, and monospace technical labels. Home, Models, Training, Alerts, prediction, authentication, and dialogs share the same Compose theme and flat components. Model and training content remains backend-derived; Home uses the supplied orbital logo. Typography files are bundled locally under `android/app/src/main/res/font/` so the UI works offline. Their SIL Open Font License notices are included in `android/app/src/main/assets/fonts/licenses/` (Cormorant Garamond, Inter, IBM Plex Mono). The Compose editor preview is `EditorialHomePreview` in `ui/components/EditorialComponents.kt`.
 
-Start the backend and check it from the Mac:
+#### Android brand assets
 
-```bash
-curl -fsS http://127.0.0.1:8000/
-```
+The official supplied orbital mark is preserved unchanged at `logo/Screenshot 2026-12-18 at 12.52.56 AM.png`. Run `java -Djava.awt.headless=true scripts/generate_android_brand_assets.java` from the repository root to detect/crop the white sphere from screenshot margins and regenerate transparent black/white logo PNGs, adaptive foreground/monochrome PNGs, and density-specific legacy launcher icons. The cropped source is written beside the original as `logo/autonomousml_orbit_cropped.png`; generated Android files are under `android/app/src/main/res/`. The app uses a simplified three-orbit vector for adaptive monochrome/splash and native notification small icons. System notifications created by Android use this white alpha-mask icon. The manifest also declares the default FCM icon for compatibility, but Firebase Messaging is not configured in this repository, so this metadata does not enable FCM delivery.
 
-Install ADB through Android Studio SDK Manager or `brew install android-platform-tools`. The setup script locates ADB from PATH or common macOS/Android SDK locations. Connect and authorize devices, then use this repeatable command from the repository root:
+#### Android backend connection modes
 
-```bash
-scripts/setup_android_debug.sh --start-backend
-```
+The Android app uses one centralized connection selector for authentication, models, prediction, retraining, training history, and notifications. At startup it checks `/health/ready`, confirms the response identifies the AutonomousML API and its database is ready, and only then permits requests that may carry credentials. Debug builds support USB reverse or a saved trusted LAN URL. Release builds ignore debug preferences and use only the HTTPS URL supplied through `API_BASE_URL`.
 
-The script detects the repository root, verifies Docker/Compose services and their health, starts only `db`, `mlflow`, and `api` when `--start-backend` is requested, waits for FastAPI root and docs readiness with a bounded timeout, verifies the host API port, configures all authorized online devices/emulators, and checks each reverse mapping plus a device-side TCP probe. It exits with an actionable error if a required check fails; it never removes containers/volumes, stops other processes, or changes the firewall. Set `--wait-seconds 120` if the first MLflow startup needs more time. To select specific devices when several are attached, repeat `--serial` with exact serials:
+The Mac's Compose API listens on port 8000 at the host interface; PostgreSQL remains private to the Compose network. Services use `unless-stopped`, PostgreSQL readiness gates API startup, and the API's container health check now queries the database-aware readiness endpoint.
+
+One-time update for this source revision: the API image currently running in an existing Compose project may predate `/health/ready`. During an idle period with no active training jobs, rebuild the API once:
 
 ```bash
-scripts/setup_android_debug.sh --start-backend --serial <physical-device-serial> --serial <emulator-serial>
+docker compose up -d --build api
 ```
 
-ADB reverse mappings are per device and connection. Rerun the script after unplugging/reconnecting USB, restarting ADB, or restarting an emulator. It does not stop processes or change firewall settings.
+Do not run this during active training because replacing the API process can interrupt job orchestration. Ordinary Android launches do not rebuild or restart healthy services.
 
-##### Physical Android device over USB
+##### USB development and Android Studio
 
-Enable USB debugging and authorize the Mac on the phone. The script configures all authorized devices; the explicit commands below target only the physical device when a phone and emulator are both connected:
+Install Platform Tools through Android Studio SDK Manager or `brew install android-platform-tools`, connect and authorize the phone, and open the `android` Gradle project. Select **app (with backend setup)** in Android Studio and click Run. Its existing Before Launch Gradle task runs `:app:setupAndroidDebug`, which starts only missing required Compose services, waits for readiness, configures each online selected device's reverse mapping, and runs a device-side port probe. With more than one device, use the setup command with explicit serials:
 
 ```bash
-curl -fsS http://127.0.0.1:8000/
-adb devices -l
-adb -d reverse tcp:8000 tcp:8000
-adb -d reverse --list
-cd android
-./gradlew testDebugUnitTest assembleDebug
-adb -d install -r app/build/outputs/apk/debug/app-debug.apk
-adb -d shell am force-stop com.autonomousml.engine
-adb -d shell monkey -p com.autonomousml.engine 1
-adb -d logcat -s BackendApi:D
+scripts/setup_android_debug.sh --start-backend --serial <vivo-serial> --serial <emulator-serial>
 ```
 
-##### Android emulator
-
-Use the same debug APK and URL. Reverse forwarding makes the app's `127.0.0.1` point to the Mac backend:
+ADB reverse mappings are per device connection. Android Studio's Before Launch task restores a mapping when launching from Studio. If you close and reopen the installed app from the phone after USB/ADB reconnect or device restart, that task does not run. To restore mappings automatically while the Mac is logged in, optionally install the event-driven watcher:
 
 ```bash
-adb devices -l
-adb -e reverse tcp:8000 tcp:8000
-adb -e reverse --list
-cd android
-./gradlew testDebugUnitTest assembleDebug
-adb -e install -r app/build/outputs/apk/debug/app-debug.apk
-adb -e shell am force-stop com.autonomousml.engine
-adb -e shell monkey -p com.autonomousml.engine 1
-adb -e logcat -s BackendApi:D
+python3 scripts/android_debug_watcher.py --install
+python3 scripts/android_debug_watcher.py --status
 ```
 
-With both targets connected, run the script once to configure both. Use `-d` for the physical device, `-e` for the emulator, or `-s <serial>` for an explicit target.
+The watcher is opt-in. It uses `adb track-devices`, verifies backend health, restores forwarding for authorized serials, and logs to `~/Library/Logs/autonomousml-android-debug-watcher.log`. It retries transient setup failures with bounded backoff. Remove it with `python3 scripts/android_debug_watcher.py --uninstall`. Run it only while you want this development Mac to start missing local backend services when a device connects. Without the watcher, running the Android Studio configuration or `scripts/setup_android_debug.sh --start-backend` remains the recovery action.
 
-#### Android Studio one-click setup
+##### Local Wi-Fi development without USB
 
-Open the `android` Gradle project. A shared run configuration named **app (with backend setup)** runs the Gradle task `:app:setupAndroidDebug` before assembling and launching the debug APK. The task invokes the same script with `--start-backend`; choose the Vivo/emulator in Android Studio's device selector and click Run. After a USB disconnect, device reboot, or ADB restart, run again: the pre-launch task recreates and verifies the per-device reverse mapping.
-
-If your Android Studio version does not import the shared run configuration, use Run → Edit Configurations → **app** → Before Launch → **+** → **Gradle-aware Make**, and set its task goal to `:app:setupAndroidDebug :app:assembleDebug`. Use this as the single Gradle-aware build step; avoid adding a second duplicate assemble task. Alternatively, run `scripts/setup_android_debug.sh --start-backend` after reconnecting and use the normal `app` configuration. The setup task is available as `./gradlew :app:setupAndroidDebug` from `android/`.
-
-##### Local Wi-Fi override
-
-Use the Mac's current LAN address (for example, `ipconfig getifaddr en0`; some Macs use `en1`) and ensure the phone and Mac share a network. Build with an explicit override; do not commit a machine-specific IP:
+On the Mac, run:
 
 ```bash
-cd android
-./gradlew testDebugUnitTest assembleDebug '-PAPI_BASE_URL=http://<computer-LAN-IP>:8000/'
+scripts/setup_android_debug.sh --start-backend --lan-only
 ```
 
-##### Production
+The script verifies API, database, Compose and host-port readiness, detects the Mac default-route LAN address, and prints the current `http://<LAN-IP>:8000/` URL. Keep the phone and Mac on the same trusted Wi-Fi network. In the app, open **Account → Developer connection**, paste the printed URL, and choose **Save and use Wi-Fi address**. The setting persists in local app preferences and changes Retrofit's selected host without reinstalling or rebuilding. If the Mac changes networks or its DHCP address changes, rerun `--lan-only` and update that setting. Docker publishes API port 8000 on host interfaces; local firewall/network policy must allow that traffic. No firewall setting is changed by the scripts. Use `--serial` with USB mode when multiple ADB devices are connected.
 
-Release builds require a configured HTTPS URL and never inherit the local debug default:
+For a single explicit device/manual setup, the script supports `--serial <serial>` and `--wait-seconds <seconds>`. It reports unauthorized/offline devices and exits nonzero if readiness, forwarding, or the phone's TCP probe fails. `--lan-only` does not require ADB.
+
+##### Hosted backend and production
+
+No hosted deployment is configured by this repository. Release Android builds require an HTTPS backend URL and do not use USB reverse or LAN preferences:
 
 ```bash
 cd android
 ./gradlew assembleRelease '-PAPI_BASE_URL=https://<deployed-api-host>/'
 ```
 
-Configure normal release signing before distribution.
+A durable deployment needs an HTTPS reverse proxy/load balancer; a managed PostgreSQL database with private networking, backups, and tested restores; API containers with enough CPU/RAM and bounded worker capacity for ML training; persistent dataset/model storage (or private object storage); and persistent MLflow metadata and artifacts. Keep database/JWT/Firebase credentials in server-side secret configuration, never in the APK. Back up PostgreSQL, dataset storage, model/artifact storage and MLflow metadata as a coordinated set. Validate model artifact compatibility after restores. No public service or paid infrastructure is provisioned here.
 
-##### Connectivity errors
+##### Diagnostics and recovery
 
-Debug Logcat (`adb -d logcat -s BackendApi:D` or `adb -e logcat -s BackendApi:D`) reports the effective base URL and sanitized request path/status without logging request bodies, passwords, or tokens. Failed sign-in can be retried; session and workspace errors also provide Retry, which performs a new backend request.
+`Account → Developer connection` is present only in debug builds. It shows USB/LAN mode, effective URL, connection status, last successful health check, and a Retry/Test action. It is also available before sign-in, so a changed LAN address can be corrected without authenticating first. The app rechecks on startup, foreground, Android network availability, endpoint changes, and manual Retry. Failed read-only GET/HEAD calls have only bounded transient retries; writes such as training, retraining, cancellation and saving are never automatically replayed. Existing workspace data remains available in memory during a temporary outage and is refreshed when health recovers; no cross-user disk cache is used. The saved session is retained on network failure and cleared only on an authentication 401.
 
-- **Timeout or refused connection on USB:** rerun `scripts/setup_android_debug.sh --start-backend`; it verifies Docker health, FastAPI and the selected device tunnel. If it fails, follow the specific failing check in its output. USB/emulator reverse mappings are lost on reconnect/restart and must be recreated.
-- **ADB reports unauthorized:** unlock the device and accept the USB debugging authorization prompt, then rerun the script.
-- **Backend check fails:** start the API on port 8000 and verify `curl -fsS http://127.0.0.1:8000/`.
-- **Hostname unresolved:** verify the explicit `API_BASE_URL` override and network address.
-- **Cleartext blocked:** use a debug build for local HTTP. Release builds intentionally require HTTPS.
-- **401:** check sign-in credentials or sign in again after an expired saved session. Other HTTP errors include the backend status/detail.
+Debug Logcat (`adb -s <serial> logcat -s BackendApi:D BackendConnection:D`) reports the effective configured URL, sanitized path and response/error class, never tokens or request bodies. The host setup command diagnoses Docker health, API readiness, docs, port mapping, ADB authorization, reverse forwarding, and the phone TCP probe. A refused `127.0.0.1` connection on a physical device means the phone currently has no working USB reverse path; use the watcher or select Wi-Fi mode. Wi-Fi requests fail separately if the configured IP is stale, Mac/phone are on different networks, or network policy blocks host port 8000. Localhost cannot reach a Mac that is off or a backend that is stopped; use a hosted HTTPS backend for that requirement.
 
 ## Backend tests and schema checks
 

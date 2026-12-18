@@ -7,9 +7,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.autonomousml.engine.MainActivity
+import com.autonomousml.engine.R
 import com.autonomousml.engine.data.remote.OperationalEventDto
 import com.autonomousml.engine.data.remote.isTrainingLifecycleEvent
 
@@ -37,8 +39,18 @@ object TrainingNotifications {
         }
         val manager = context.getSystemService(NotificationManager::class.java)
         ensureChannel(context)
-        events.filter(OperationalEventDto::isTrainingLifecycleEvent).forEach { event ->
-            if (known.add(event.id) && !event.isRead && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+        val unseenLifecycleEvents = events.filter(OperationalEventDto::isTrainingLifecycleEvent)
+            .filter { known.add(it.id) }
+        val notificationsAllowed = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        val applicationLogo = if (notificationsAllowed && unseenLifecycleEvents.any { !it.isRead }) {
+            BitmapFactory.decodeResource(context.resources, R.drawable.brand_orbit_notification_large)
+        } else {
+            null
+        }
+        unseenLifecycleEvents.forEach { event ->
+            if (!event.isRead && notificationsAllowed) {
                 val intent = Intent(context, MainActivity::class.java)
                     .putExtra(MainActivity.EXTRA_TRAINING_JOB_ID, event.entityId)
                     .putExtra(MainActivity.EXTRA_NOTIFICATION_ID, event.id)
@@ -46,8 +58,10 @@ object TrainingNotifications {
                 val pendingIntent = PendingIntent.getActivity(context, event.id.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) android.app.Notification.Builder(context, CHANNEL_ID)
                     else @Suppress("DEPRECATION") android.app.Notification.Builder(context)
-                manager.notify(event.id.hashCode(), builder.setSmallIcon(android.R.drawable.ic_dialog_info)
-                    .setContentTitle(event.title).setContentText(event.description).setStyle(android.app.Notification.BigTextStyle().bigText(event.description))
+                val description = readableNotificationDescription(event.description)
+                manager.notify(event.id.hashCode(), builder.setSmallIcon(R.drawable.ic_notification)
+                    .setLargeIcon(applicationLogo)
+                    .setContentTitle(event.title).setContentText(description).setStyle(android.app.Notification.BigTextStyle().bigText(description))
                     .setContentIntent(pendingIntent).setAutoCancel(true).build())
             }
         }
@@ -61,4 +75,8 @@ object TrainingNotifications {
     fun dismissAll(context: Context) {
         context.getSystemService(NotificationManager::class.java).cancelAll()
     }
+
+    private fun readableNotificationDescription(description: String): String =
+        description.replace(Regex("(?i)\\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\\b"), "this run")
+            .replace(Regex("\\s+"), " ").trim()
 }

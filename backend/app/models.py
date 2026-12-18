@@ -124,6 +124,7 @@ class TrainingJob(Base):
         Uuid(as_uuid=True), ForeignKey("models.id", ondelete="SET NULL"), nullable=True, index=True
     )
     monitoring_visible: Mapped[bool] = mapped_column(nullable=False, default=True, server_default="true")
+    android_history_visible: Mapped[bool] = mapped_column(nullable=False, default=True, server_default="true")
 
     owner: Mapped[User] = relationship(back_populates="training_jobs")
     dataset: Mapped[Dataset] = relationship(foreign_keys=[dataset_id])
