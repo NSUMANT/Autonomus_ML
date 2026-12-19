@@ -253,12 +253,12 @@ import * as React from "react";
 import { TreeNav } from "@/components/ui/tree-nav";
 
 const ITEMS = [
-  { label: "Overview", href: "#overview" },
-  { label: "Installation", href: "#installation" },
-  { label: "Usage", href: "#usage" },
-  { label: "Theming", href: "#theming", badge: "New" },
-  { label: "Accessibility", href: "#accessibility" },
-  { label: "Changelog", href: "#changelog" },
+  { label: "Home", href: "#overview" },
+  { label: "Dataset", href: "#installation" },
+  { label: "Visualize", href: "#usage" },
+  { label: "Pipeline", href: "#theming", badge: "New" },
+  { label: "Models", href: "#accessibility" },
+  { label: "System Monitering", href: "#changelog" },
 ];
 
 export default function TreeNavDemo() {

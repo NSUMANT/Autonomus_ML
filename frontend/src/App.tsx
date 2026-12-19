@@ -1,13 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type ApiUser, type DatasetRecord, type PreprocessedDatasetRecord, type PreprocessingJobRecord, type TrainingJob, type SavedModel, type ModelPredictionSchema, type DriftReport, type OperationalEvent, cancelPreprocessingJob, cancelTrainingJob, clearMonitoringActivity, clearMonitoringJobHistory, clearMonitoringNotification, clearMonitoringNotifications, compareTrainingJob, createDriftAssessment, createTrainingJob, deleteDataset as deleteDatasetApi, downloadDatasetFile, downloadPreprocessedVersionFile, getCurrentUser, getDatasets, getDriftReports, getModelPredictionSchema, getMonitoringEvents, getMonitoringJobs, getMonitoringNotifications, getPreprocessingJobs, getPreprocessedVersions, getSavedModels, getTrainingAlgorithms, getTrainingJobs, loginUser, markMonitoringNotificationRead, predictWithModel, registerUser, retrainSavedModel, retryPreprocessingJob, saveTrainingCandidate, uploadDataset as uploadDatasetApi } from './api'
 import { VisualizationPage } from './VisualizationPage'
 import PreprocessingPage from './PreprocessingPage'
 import { acquireSubmissionGuard, activeTrainingConflictFrom, activeTrainingJobs as filterActiveTrainingJobs, isActiveTrainingStatus, releaseSubmissionGuard } from './trainingSubmissionGuard.js'
 import { candidateMetricFields, formatMetric, metricValue } from './trainingMetrics.mjs'
+import { BrandLogo } from './BrandLogo'
+import { TreeNav, type TreeNavItem } from './components/ui/tree-nav'
+import ParticleAgent from './components/ui/particle-agent'
 
 type IconName = 'grid' | 'database' | 'workflow' | 'beaker' | 'activity' | 'chart' | 'settings' | 'search' | 'bell' | 'plus' | 'arrow' | 'spark' | 'clock' | 'chevron' | 'menu' | 'close' | 'trash' | 'eye' | 'eye-off' | 'mail' | 'lock' | 'user' | 'download' | 'check' | 'refresh' | 'filter'
 type Page = 'Home' | 'Datasets' | 'Visualize' | 'Pipeline' | 'Preprocessing' | 'Models' | 'System Monitoring'
 type Dataset = { id: string; name: string; originalFilename: string; fileSize: number; rowCount: number; columnCount: number; headers: string[]; columnTypes: string[]; rows: string[][] | null; createdAt: string }
+
+function readSessionToken(): string | null {
+  try { return window.sessionStorage.getItem('autonomous-ml-access-token') } catch { return null }
+}
 
 function CandidateMetrics({ metrics, problemType, algorithm, status, duration }: { metrics: Record<string, unknown>; problemType: string; algorithm: string; status: string; duration?: number | null }) {
   const classification = problemType.toLowerCase() === 'classification'
@@ -15,14 +22,14 @@ function CandidateMetrics({ metrics, problemType, algorithm, status, duration }:
   return <div className="candidate-metrics"><strong>{algorithm}</strong><span>{status.replaceAll('_', ' ')} · {formatMetric(duration, 'seconds')}</span><dl>{fields.map(([label, key]) => <div key={key}><dt>{label}</dt><dd>{formatMetric(metricValue(metrics, key), classification && key !== 'r2' ? 'percent' : 'number')}</dd></div>)}</dl></div>
 }
 
-const navigation: { label: Page; icon: IconName }[] = [
-  { label: 'Home', icon: 'grid' },
-  { label: 'Datasets', icon: 'database' },
-  { label: 'Visualize', icon: 'chart' },
-  { label: 'Pipeline', icon: 'workflow' },
-  { label: 'Preprocessing', icon: 'filter' },
-  { label: 'Models', icon: 'beaker' },
-  { label: 'System Monitoring', icon: 'activity' },
+const navigation: (TreeNavItem & { id: Page })[] = [
+  { id: 'Home', label: 'Home' },
+  { id: 'Datasets', label: 'Datasets' },
+  { id: 'Visualize', label: 'Visualize' },
+  { id: 'Pipeline', label: 'Pipeline' },
+  { id: 'Preprocessing', label: 'Preprocessing' },
+  { id: 'Models', label: 'Models' },
+  { id: 'System Monitoring', label: 'System Monitoring' },
 ]
 
 const classificationAlgorithms = ['Logistic Regression', 'Decision Tree', 'Random Forest', 'XGBoost', 'Support Vector Machine']
@@ -130,14 +137,17 @@ function Metric({ label, value }: { label: string; value: string }) {
   return <div className="metric-tile"><span>{label}</span><strong>{value}</strong></div>
 }
 
-function HomePage({ datasets, datasetState, datasetError, onRetry, onNavigate, username, token, onSessionExpired }: { datasets: Dataset[]; datasetState: 'loading' | 'ready' | 'error'; datasetError: string | null; onRetry: () => void; onNavigate: (page: Page) => void; username: string; token: string; onSessionExpired: (reason: unknown) => void }) {
-  const [homeJobs, setHomeJobs] = useState<TrainingJob[]>([])
-  const [savedModelCount, setSavedModelCount] = useState<number | null>(null)
-  const [unreadNotificationCount, setUnreadNotificationCount] = useState<number | null>(null)
-  const [recentEvents, setRecentEvents] = useState<OperationalEvent[]>([])
+function AuthInput({ id, label, icon, value, onChange, type = 'text', placeholder, autoComplete, trailing, maxLength }: { id: string; label?: string; icon: IconName; value: string; onChange: (value: string) => void; type?: string; placeholder: string; autoComplete: string; trailing?: React.ReactNode; maxLength?: number }) {
+  return <div className={label ? 'auth-field' : 'auth-control'}>{label && <label htmlFor={id}>{label}</label>}<div className="auth-input"><Icon name={icon} size={17}/><input id={id} type={type} autoComplete={autoComplete} maxLength={maxLength} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder}/>{trailing}</div></div>
+}
+
+function HomePage({ datasets, datasetState, datasetError, onRetry, onNavigate, token, onSessionExpired, onUnreadCount }: { datasets: Dataset[]; datasetState: 'loading' | 'ready' | 'error'; datasetError: string | null; onRetry: () => void; onNavigate: (page: Page) => void; token: string; onSessionExpired: (reason: unknown) => void; onUnreadCount: (count: number) => void }) {
+  const [homeJobs, setHomeJobs] = useState<TrainingJob[] | null>(null)
+  const [savedModels, setSavedModels] = useState<SavedModel[] | null>(null)
+  const [recentEvents, setRecentEvents] = useState<OperationalEvent[] | null>(null)
   const [serviceError, setServiceError] = useState('')
   const homePollInFlight = useRef(false)
-  const activeHomeJobs = homeJobs.filter((job) => isActiveTrainingStatus(job.status))
+  const activeHomeJobs = (homeJobs ?? []).filter((job) => isActiveTrainingStatus(job.status))
   useEffect(() => {
     let mounted = true
     const refresh = async () => {
@@ -149,8 +159,8 @@ function HomePage({ datasets, datasetState, datasetError, onRetry, onNavigate, u
       if (mounted) {
         const [jobsResult, modelsResult, notificationsResult, eventsResult] = results
         if (jobsResult.status === 'fulfilled') setHomeJobs(jobsResult.value.items)
-        if (modelsResult.status === 'fulfilled') setSavedModelCount(modelsResult.value.count)
-        if (notificationsResult.status === 'fulfilled') setUnreadNotificationCount(notificationsResult.value.items.filter((item) => !item.is_read).length)
+        if (modelsResult.status === 'fulfilled') setSavedModels(modelsResult.value.items)
+        if (notificationsResult.status === 'fulfilled') onUnreadCount(notificationsResult.value.items.filter((item) => !item.is_read).length)
         if (eventsResult.status === 'fulfilled') setRecentEvents(eventsResult.value.items.slice(0, 5))
         const failures = results.filter((item): item is PromiseRejectedResult => item.status === 'rejected')
         setServiceError(failures.map((item) => item.reason instanceof Error ? item.reason.message : 'Some workspace status could not be loaded.').join(' '))
@@ -162,7 +172,7 @@ function HomePage({ datasets, datasetState, datasetError, onRetry, onNavigate, u
     void refresh()
     const timer = window.setInterval(() => void refresh(), 5000)
     return () => { mounted = false; window.clearInterval(timer) }
-  }, [token, onSessionExpired])
+  }, [token, onSessionExpired, onUnreadCount])
   const actions: { page: Page; icon: IconName; title: string; description: string; action: string }[] = [
     { page: 'Datasets', icon: 'database', title: 'Manage datasets', description: 'Upload, preview, and organize original and processed data.', action: 'Open datasets' },
     { page: 'Visualize', icon: 'chart', title: 'Explore data', description: 'Build visualizations directly from dataset features.', action: 'Open Visualize' },
@@ -171,15 +181,14 @@ function HomePage({ datasets, datasetState, datasetError, onRetry, onNavigate, u
     { page: 'System Monitoring', icon: 'activity', title: 'System monitoring', description: 'Track jobs, alerts, and model retraining activity.', action: 'Open monitoring' },
   ]
   return <>
-    <Heading eyebrow="YOUR WORKSPACE" title="Home" description={`Welcome back, ${username}! A clear view of your machine learning work, from data to deployment.`} />
-    <section className="welcome-banner home-welcome"><div className="welcome-copy"><div className="welcome-eyebrow"><Icon name="spark" size={14} /> AUTONOMOUS ML ENGINEER</div><h2>Good work starts<br/>with <span>good data.</span></h2><p>Your workspace is ready. Bring in a dataset to explore it, then configure a training workflow when you are ready.</p><button className="welcome-button" onClick={() => onNavigate('Datasets')}>Add a dataset <Icon name="arrow" size={16}/></button></div><div className="banner-art" aria-hidden="true"><div className="art-glow"/><div className="art-ring ring-one"/><div className="art-ring ring-two"/><div className="art-ring ring-three"/><div className="art-core"><span>ML</span><i/><i/><i/><i/></div><div className="art-node node-top"><span className="node-glyph">⌘</span></div><div className="art-node node-right"><span className="node-glyph">↗</span></div><div className="art-node node-bottom"><span className="node-glyph">◉</span></div><div className="art-node node-left"><span className="node-glyph">✳</span></div><div className="art-caption">INTELLIGENCE, IN MOTION <span>·</span> 001</div></div><div className="banner-index">A<span>/</span>01</div></section>
-    <div className="metric-grid"><Metric label="DATASETS" value={datasetState === 'loading' ? '…' : datasetState === 'error' ? '—' : String(datasets.length)}/><Metric label="SAVED MODELS" value={savedModelCount == null ? '…' : String(savedModelCount)}/><Metric label="ACTIVE TRAINING JOBS" value={String(activeHomeJobs.length)}/><Metric label="UNREAD NOTIFICATIONS" value={unreadNotificationCount == null ? '…' : String(unreadNotificationCount)}/></div>
+    <section className="welcome-banner home-welcome"><div className="welcome-copy"><div className="welcome-eyebrow">01 — OVERVIEW</div><h1>Your ML workspace<span>.</span></h1><p>Build. Train. Evaluate. Evolve.</p><button className="welcome-button" onClick={() => onNavigate('Datasets')}>Explore datasets <Icon name="arrow" size={16}/></button></div><div className="banner-art"><BrandLogo variant="black" size="hero" label="Autonomous ML orbital sphere"/><div className="art-caption">AUTONOMOUS ML ENGINEER <span>·</span> SCIENTIFIC WORKSPACE</div></div></section>
+    <div className="metric-grid"><Metric label="DATASETS" value={datasetState === 'loading' ? '…' : datasetState === 'error' ? '—' : String(datasets.length)}/><Metric label="SAVED MODELS" value={savedModels == null ? '…' : String(savedModels.length)}/><Metric label="ACTIVE TRAINING JOBS" value={homeJobs == null ? '…' : String(activeHomeJobs.length)}/><Metric label="COMPLETED TRAINING JOBS" value={homeJobs == null ? '…' : String(homeJobs.filter((job) => job.status === 'completed' || job.status === 'partially_completed').length)}/></div>
     {serviceError && <div className="inline-alert" role="status">Some workspace status could not be refreshed. {serviceError}</div>}
     {datasetState === 'error' && <div className="inline-alert" role="alert">{datasetError ?? 'Could not load your datasets.'} <button className="text-action" onClick={onRetry}>Retry</button></div>}
-    <div className="section-heading"><div><div className="eyebrow">WORKSPACE</div><h2>Go to a section</h2></div><span className="section-note"><Icon name="arrow" size={14}/> Choose a workspace</span></div>
-    <div className="workspace-link-grid">{actions.map((item) => <button className="workspace-link-card" key={item.page} onClick={() => onNavigate(item.page)}><span className="workspace-link-icon"><Icon name={item.icon}/></span><strong>{item.title}</strong><span>{item.description}</span><i>{item.action}<Icon name="arrow" size={14}/></i></button>)}</div>
-    <section className="home-activity"><div className="section-heading"><div><div className="eyebrow">LIVE TRAINING</div><h2>Active training jobs</h2></div><button className="text-action" onClick={() => onNavigate('System Monitoring')}>View monitoring <Icon name="arrow" size={13}/></button></div>{!activeHomeJobs.length ? <EmptyState icon="activity" title="No active training jobs" text="New and retraining jobs will appear here while they run."/> : <div className="monitoring-job-list">{activeHomeJobs.map((job) => { const stage = [...job.execution_logs].reverse().find((entry) => entry.stage)?.stage ?? 'initializing'; return <article className="monitoring-job-card" key={job.id}><div className="monitoring-job-top"><strong>{job.job_type === 'retraining' ? 'Retraining' : 'Initial training'} · {job.status}</strong><small>Job {job.id.slice(0,8)} · {job.algorithms.join(', ')}</small></div><div className="monitoring-job-meta"><span>{job.current_algorithm ? `Current: ${job.current_algorithm}` : 'Waiting for worker'}</span><span>{stage.replaceAll('_',' ')}</span><span>{job.elapsed_seconds ?? 0}s elapsed</span></div><div className="monitoring-progress"><progress max="100" value={job.progress_percentage}/><span>{job.progress_percentage}% · completed candidate work</span></div><button className="text-action" onClick={() => onNavigate(job.job_type === 'retraining' ? 'System Monitoring' : 'Pipeline')}>Open job details</button></article>})}</div>}</section>
-    <section className="home-activity"><div className="section-heading"><div><div className="eyebrow">LATEST ACTIVITY</div><h2>Recent activity</h2></div><button className="text-action" onClick={() => onNavigate('System Monitoring')}>View monitoring <Icon name="arrow" size={13}/></button></div>{recentEvents.length ? recentEvents.map((event) => <p key={event.id}><strong>{event.title}</strong> · {event.description} <small>{formatDate(event.created_at)}</small></p>) : <EmptyState icon="clock" title="No recent activity" text="Operational events from your account appear here."/>}</section>
+    <section className="home-activity"><div className="section-heading"><div><div className="eyebrow">LIVE TRAINING</div><h2>Active training jobs</h2></div><button className="text-action" onClick={() => onNavigate('System Monitoring')}>View monitoring <Icon name="arrow" size={13}/></button></div>{homeJobs == null ? <p role="status">Loading training activity…</p> : !activeHomeJobs.length ? <EmptyState icon="activity" title="No active training jobs" text="New and retraining jobs will appear here while they run."/> : <div className="monitoring-job-list">{activeHomeJobs.map((job) => { const stage = [...job.execution_logs].reverse().find((entry) => entry.stage)?.stage ?? 'initializing'; return <article className="monitoring-job-card" key={job.id}><div className="monitoring-job-top"><strong>{job.job_type === 'retraining' ? 'Retraining' : 'Initial training'} · {job.status}</strong><small>Job {job.id.slice(0,8)} · {job.algorithms.join(', ')}</small></div><div className="monitoring-job-meta"><span>{job.current_algorithm ? `Current: ${job.current_algorithm}` : 'Waiting for worker'}</span><span>{stage.replaceAll('_',' ')}</span><span>{job.elapsed_seconds ?? 0}s elapsed</span></div><div className="monitoring-progress"><progress max="100" value={job.progress_percentage}/><span>{job.progress_percentage}% · completed candidate work</span></div><button className="text-action" onClick={() => onNavigate(job.job_type === 'retraining' ? 'System Monitoring' : 'Pipeline')}>Open job details</button></article>})}</div>}</section>
+    <section className="home-activity"><div className="section-heading"><div><div className="eyebrow">SAVED MODELS</div><h2>Recent models</h2></div><button className="text-action" onClick={() => onNavigate('Models')}>View models <Icon name="arrow" size={13}/></button></div>{savedModels == null ? <p role="status">Loading saved models…</p> : savedModels.length ? <div className="home-model-list">{savedModels.slice(0, 4).map((model) => <article key={model.id}><strong>{model.name}</strong><span>{model.problem_type} · {model.versions[0]?.algorithm ?? 'Model'}</span><small>{model.versions[0] ? formatDate(model.versions[0].created_at) : 'No version details'}</small></article>)}</div> : <EmptyState icon="beaker" title="No saved models yet" text="Models you explicitly save from Pipeline appear here."/>}</section>
+    <section className="home-activity"><div className="section-heading"><div><div className="eyebrow">LATEST ACTIVITY</div><h2>Recent activity</h2></div><button className="text-action" onClick={() => onNavigate('System Monitoring')}>View monitoring <Icon name="arrow" size={13}/></button></div>{recentEvents == null ? <p role="status">Loading recent activity…</p> : recentEvents.length ? recentEvents.map((event) => <p key={event.id}><strong>{event.title}</strong> · {event.description} <small>{formatDate(event.created_at)}</small></p>) : <EmptyState icon="clock" title="No recent activity" text="Operational events from your account appear here."/>}</section>
+    <nav className="home-shortcuts" aria-label="Workspace shortcuts">{actions.map((item) => <button key={item.page} onClick={() => onNavigate(item.page)}><Icon name={item.icon} size={17}/><span>{item.title}</span><Icon name="arrow" size={13}/></button>)}</nav>
   </>
 }
 
@@ -248,7 +257,7 @@ function DatasetPage({ datasets, state, error, onRetry, onUpload, onDelete, onPr
   }
   const uploadControl = <label className={`primary-button upload-button ${uploading ? 'is-loading' : ''}`}><Icon name={uploading ? 'refresh' : 'plus'} size={16}/> {uploading ? 'Reading CSV…' : 'Upload dataset'}<input type="file" accept=".csv,text/csv" disabled={uploading} onChange={(event) => { void chooseFile(event.target.files?.[0]); event.currentTarget.value = '' }}/></label>
   return <>
-    <Heading eyebrow="DATA MANAGEMENT" title="Datasets" description="Upload, inspect, and visualize your account's original CSV files and saved processed versions." action={uploadControl} />
+    <Heading eyebrow="02 — DATA" title="Your datasets" description="Upload, inspect, and visualize your original data and saved processed versions." action={uploadControl} />
     <div className="dataset-summary"><Metric label="DATASETS" value={state === 'loading' ? '…' : state === 'error' ? '—' : String(datasets.length)}/><Metric label="TOTAL ROWS" value={state === 'ready' ? datasets.reduce((sum, dataset) => sum + dataset.rowCount, 0).toLocaleString() : '—'}/><Metric label="TOTAL COLUMNS" value={state === 'ready' ? datasets.reduce((sum, dataset) => sum + dataset.columnCount, 0).toLocaleString() : '—'}/></div>
     <div className="panel-toolbar"><label className="search-field"><Icon name="search" size={16}/><input aria-label="Search datasets" placeholder="Search datasets" value={query} onChange={(event) => setQuery(event.target.value)}/></label><span className="demo-badge">Account data · PostgreSQL</span></div>
     {state === 'loading' && <div className="upload-loading" role="status">Loading your datasets…</div>}
@@ -435,14 +444,14 @@ function PipelinePage({ datasets, datasetState, datasetError, versions, onRetry,
     } catch (e) { setTrainingError(e instanceof Error ? e.message : 'Could not cancel training job') }
     finally { setCancellingJobId(null) }
   }
-  if (datasetState === 'loading' || (datasetState === 'ready' && !historyLoaded)) return <><Heading eyebrow="INITIAL TRAINING" title="Pipeline" description="Restoring your training workspace."/><div className="upload-loading" role="status">Loading datasets and training history…</div></>
-  if (datasetState === 'error') return <><Heading eyebrow="INITIAL TRAINING" title="Pipeline" description="Could not load the datasets required for initial training."/><div className="inline-alert" role="alert">{datasetError ?? 'Could not load datasets.'} <button className="text-action" onClick={onRetry}>Retry</button></div></>
+  if (datasetState === 'loading' || (datasetState === 'ready' && !historyLoaded)) return <><Heading eyebrow="04 — INITIAL TRAINING" title="Build a model" description="Restoring your training workspace."/><div className="upload-loading" role="status">Loading datasets and training history…</div></>
+  if (datasetState === 'error') return <><Heading eyebrow="04 — INITIAL TRAINING" title="Build a model" description="Could not load the datasets required for initial training."/><div className="inline-alert" role="alert">{datasetError ?? 'Could not load datasets.'} <button className="text-action" onClick={onRetry}>Retry</button></div></>
   if (!availableDatasets.length && !activeConflict) return <>
-    <Heading eyebrow="INITIAL TRAINING" title="Pipeline" description="Configure an initial training workflow after uploading a dataset." />
+    <Heading eyebrow="04 — INITIAL TRAINING" title="Build a model" description="Configure an initial training workflow after uploading a dataset." />
     <section className="workspace-panel"><EmptyState icon="database" title="A dataset is required" text="Upload a dataset before configuring an initial training run." action={<button className="primary-button" onClick={() => onNavigate('Datasets')}>Go to Datasets <Icon name="arrow" size={14}/></button>}/></section>
   </>
   return <>
-    <Heading eyebrow="INITIAL TRAINING" title="Pipeline" description="Configure and compare real model candidates." />
+    <Heading eyebrow="04 — INITIAL TRAINING" title="Build a model" description="Configure and compare real model candidates." />
     {activeConflict && activeJobsError && <div className="training-warning-verification-error" role="alert">Could not verify active training: {activeJobsError}<button className="secondary-button" onClick={() => void refreshActiveJobs().catch(() => {})}>Retry</button><button className="text-action" onClick={() => setActiveConflict(null)}>Close</button></div>}
     {activeConflict && <div className="training-warning-backdrop" role="presentation"><section className="training-warning-dialog" role="alertdialog" aria-modal="true" aria-labelledby="active-training-warning" aria-describedby="active-training-warning-message"><div className="training-warning-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M12 3 2.8 19a1.4 1.4 0 0 0 1.2 2h16a1.4 1.4 0 0 0 1.2-2L12 3Z"/><path d="M12 9v5m0 3h.01"/></svg></div><h2 id="active-training-warning">Training already in progress</h2><p id="active-training-warning-message">A training pipeline is already in progress. Please wait until the current training completes or cancel the existing training before starting a new pipeline.</p>{(() => { const existing = activeJobs.find((item) => item.id === activeConflict.active_job_id) ?? activeJobs.find((item) => ['pending','running','cancelling'].includes(item.status)); return existing ? <div className="training-warning-job"><strong>{datasets.find((d) => d.id === existing.dataset_id)?.name ?? existing.dataset_id.slice(0,8)}</strong><span>Algorithm: {existing.current_algorithm ?? existing.algorithms.join(', ')}</span><span>Status: {existing.status} · Progress: {existing.progress_percentage}%</span></div> : <div className="training-warning-job">{activeConflict.active_job_id ? `Job ${activeConflict.active_job_id.slice(0,8)} · ${activeConflict.active_job_status}` : 'Checking active training status…'}</div> })()}<div className="training-warning-actions"><button className="secondary-button" onClick={() => { const existing = activeJobs.find((item) => item.id === activeConflict.active_job_id) ?? activeJobs.find((item) => ['pending','running','cancelling'].includes(item.status)); if (existing) setJob(existing); document.getElementById('active-training-jobs')?.scrollIntoView({behavior:'smooth'}) }}>View active training</button><button className="danger-button" disabled={!activeConflict.active_job_id || !activeJobs.some((item) => item.id === activeConflict.active_job_id) || cancellingJobId === activeConflict.active_job_id} onClick={() => { if (activeConflict.active_job_id) void cancelExistingJob(activeConflict.active_job_id) }}>Cancel active training</button><button className="text-action" onClick={() => setActiveConflict(null)}>Close</button></div></section></div>}
     <section id="active-training-jobs" className="workspace-panel pipeline-step"><h2>Active Training Jobs</h2><p>Persisted jobs continue while you navigate and are restored when Pipeline reopens.</p>{!activeJobs.some((item) => item.job_type === 'initial') ? <p className="muted-note">No active initial training jobs.</p> : <div className="table-scroll"><table className="data-table"><thead><tr><th>Job</th><th>Dataset / task</th><th>Algorithms / current</th><th>Stage</th><th>Status / progress</th><th>Started / elapsed</th><th>Actions</th></tr></thead><tbody>{activeJobs.filter((item) => item.job_type === 'initial').map((item) => { const done = item.experiments.filter((candidate) => ['completed','failed','cancelled'].includes(candidate.status)).length; const lastStage = [...(item.execution_logs ?? [])].reverse().find((entry) => entry.stage)?.stage ?? 'initializing'; const version = visibleVersions.find((v) => v.id === item.source_version_id); const dataName = datasets.find((d) => d.id === item.dataset_id)?.name ?? item.dataset_id.slice(0,8); return <tr key={item.id}><td><code>{item.id.slice(0,8)}</code></td><td>{dataName}{version ? ` · ${version.name} v${version.version_number ?? '?'}` : ''}<br/>{item.problem_type}</td><td>{item.algorithms.join(', ')}<br/>Current: {item.current_algorithm ?? '—'}</td><td>{lastStage.replaceAll('_',' ')}</td><td>{item.status} · {item.progress_percentage}%<br/>{done}/{item.experiments.length} candidates</td><td>{item.started_at ? formatDate(item.started_at) : 'Queued'}<br/>{item.elapsed_seconds ?? 0}s</td><td><button className="text-action" onClick={() => { setJob(item); document.getElementById('active-training-jobs')?.scrollIntoView({behavior:'smooth'}) }}>View details</button>{['pending','running','cancelling'].includes(item.status) && <button className="text-action danger" disabled={cancellingJobId === item.id} onClick={() => void cancelExistingJob(item.id)}>{cancellingJobId === item.id ? 'Cancelling…' : item.status === 'cancelling' ? 'Retry cancel' : 'Cancel'}</button>}</td></tr>})}</tbody></table></div>}</section>
@@ -492,7 +501,7 @@ function ModelsPage({ token, onSessionExpired }: { token: string; onSessionExpir
     finally { setPredicting(false) }
   }
   return <>
-    <Heading eyebrow="SAVED MODEL COLLECTION" title="Models" description="Candidates you explicitly saved from training runs." action={<span className="count-badge">{models.length} models</span>} />
+    <Heading eyebrow="05 — MODELS" title="Saved models" description="Candidates you explicitly saved from training runs." action={<span className="count-badge">{models.length} models</span>} />
     {error && <div className="inline-alert" role="alert">{error}</div>}
     {!models.length ? <section className="workspace-panel"><EmptyState icon="beaker" title="No saved models yet" text="Save a completed training candidate from Pipeline to add it here."/></section> : <section className="model-grid">{models.map((model) => <article className="workspace-panel" key={model.id}><h2>{model.name}</h2><p>{model.problem_type} · Dataset {model.source_dataset_id}</p>{model.versions.map((version) => <details key={version.id}><summary>v{version.version_number} · {version.algorithm}</summary><p>Created {formatDate(version.created_at)}</p><CandidateMetrics metrics={version.metrics} problemType={model.problem_type} algorithm={version.algorithm} status="saved" /></details>)}<button className="secondary-button" onClick={() => void openPrediction(model)}>Run prediction</button></article>)}</section>}
     {(schemaLoading || schema) && <div className="prediction-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSchema(null) }}><section className="prediction-panel workspace-panel" role="dialog" aria-modal="true" aria-labelledby="prediction-title"><button className="prediction-close text-action" onClick={() => setSchema(null)}>Close</button>{schemaLoading ? <p role="status">Loading model feature schema…</p> : schema && <><div className="eyebrow">MODEL INFERENCE</div><h2 id="prediction-title">Run prediction</h2><div className="prediction-model-meta"><strong>{schema.model_name}</strong><span>{schema.algorithm} · v{schema.version} · {schema.problem_type}</span><span>Dataset: {schema.dataset_name}</span></div><form onSubmit={(event) => { event.preventDefault(); void submitPrediction() }}><div className="prediction-fields">{schema.features.map((feature) => <label className="form-field" key={feature.name}>{feature.name}{feature.type === 'categorical' && feature.categories.length > 0 ? <><select required={feature.required && !feature.allow_custom} value={values[feature.name] ?? ''} onChange={(event) => setValues((old) => ({...old, [feature.name]: event.target.value}))}><option value="">Select {feature.name}</option>{feature.categories.map((choice) => <option key={choice} value={choice}>{choice}</option>)}</select>{feature.allow_custom && <input aria-label={`Custom ${feature.name}`} placeholder="Or enter another category" value={values[feature.name] && !feature.categories.includes(values[feature.name]) ? values[feature.name] : ''} onChange={(event) => setValues((old) => ({...old, [feature.name]: event.target.value}))}/>}</> : feature.type === 'boolean' ? <select required={feature.required} value={values[feature.name] ?? ''} onChange={(event) => setValues((old) => ({...old, [feature.name]: event.target.value}))}><option value="">Choose…</option><option value="true">True</option><option value="false">False</option></select> : <input required={feature.required} type={feature.type === 'number' ? 'number' : 'text'} step={feature.type === 'number' ? 'any' : undefined} value={values[feature.name] ?? ''} onChange={(event) => setValues((old) => ({...old, [feature.name]: event.target.value}))}/>}</label>)}</div>{error && <div className="inline-alert" role="alert">{error}</div>}<div className="prediction-actions"><button type="button" className="secondary-button" disabled={predicting} onClick={() => { setValues({}); setResult(null); setError('') }}>Clear inputs</button><button type="submit" className="primary-button" disabled={predicting || !schema.features.length}>{predicting ? 'Predicting…' : 'Run prediction'}</button></div></form>{result && <div className="prediction-result" role="status"><div className="eyebrow">PREDICTION RESULT</div><strong>Predicted {schema.target_column || (schema.problem_type === 'classification' ? 'class' : 'value')}: {schema.problem_type === 'classification' ? displayClassLabel(result.predicted_label ?? result.predictions[0]) : String(result.predictions[0])}</strong><span>{schema.algorithm} · {schema.model_name} v{result.version}</span>{(result.probability_pairs?.[0] || result.probabilities?.[0]) && <><div className="probability-list">{result.probability_pairs?.[0] ? result.probability_pairs[0].map(({class_label, probability}, index) => <span key={`${String(class_label)}-${index}`}>{displayClassLabel(class_label)}: {(probability * 100).toFixed(1)}%</span>) : Object.entries(result.probabilities![0]).map(([label, probability]) => <span key={label}>{displayClassLabel(label)}: {(probability * 100).toFixed(1)}%</span>)}</div><small>Probabilities are model confidence estimates, not guarantees of correctness.</small></>}{result.warnings.map((warning, index) => <div className="prediction-warning" key={`${warning.row}-${warning.feature}-${index}`} role="status">{warning.message}</div>)}</div>}</>}</section></div>}
@@ -695,7 +704,7 @@ function MonitoringPage({ token, onSessionExpired, onNavigate }: { token: string
   const completedJobs = trainingJobs.filter((job) => job.status === 'completed').length
   const failedJobs = trainingJobs.filter((job) => ['failed','partially_completed'].includes(job.status)).length
   return <>
-    <Heading eyebrow="OPERATIONAL CONTROL CENTER" title="System Monitoring" description="Monitor training runs, model quality, drift, and operational events." action={
+    <Heading eyebrow="06 — OPERATIONS" title="System activity" description="Monitor training runs, model quality, drift, and operational events." action={
       <button className="secondary-button" onClick={() => { setRefreshing(true); void loadMonitoring() }} disabled={refreshing || loading}>
         <Icon name="refresh" size={14} /> {refreshing ? 'Refreshing…' : 'Refresh'}
       </button>
@@ -760,7 +769,7 @@ function MonitoringPage({ token, onSessionExpired, onNavigate }: { token: string
 
 type AuthUser = ApiUser
 
-type AuthMode = 'signin' | 'signup' | 'forgot'
+type AuthMode = 'signin' | 'signup'
 
 const authEmailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -773,8 +782,8 @@ function passwordStrength(password: string) {
   return Math.min(score, 4)
 }
 
-function AuthDialog({ onAuthenticate }: { onAuthenticate: (mode: 'signin' | 'signup', username: string, email: string, password: string) => Promise<void> }) {
-  const [mode, setMode] = useState<AuthMode>('signin')
+function AuthDialog({ onAuthenticate, initialMode = 'signin' }: { onAuthenticate: (mode: 'signin' | 'signup', username: string, email: string, password: string) => Promise<void>; initialMode?: AuthMode }) {
+  const [mode, setMode] = useState<AuthMode>(initialMode)
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -782,7 +791,6 @@ function AuthDialog({ onAuthenticate }: { onAuthenticate: (mode: 'signin' | 'sig
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(false)
   const score = passwordStrength(password)
   const strengthHint = score === 0
@@ -791,20 +799,15 @@ function AuthDialog({ onAuthenticate }: { onAuthenticate: (mode: 'signin' | 'sig
     : score === 2 ? 'Fair password — add a number or symbol.'
     : score === 3 ? 'Good password.'
     : 'Strong password.'
-  const heading = mode === 'signin' ? 'Welcome back' : mode === 'signup' ? 'Create your account' : 'Reset your password'
-  const subtitle = mode === 'signin'
-    ? 'Sign in to continue to your ML workspace.'
-    : mode === 'signup'
-      ? 'Start building and managing your ML workflows.'
-      : 'Enter the email associated with your workspace account.'
-  const eyebrow = mode === 'signin' ? 'YOUR ML WORKSPACE' : mode === 'signup' ? 'GET STARTED' : 'ACCOUNT RECOVERY'
-  const submitLabel = mode === 'signin' ? 'Sign in' : mode === 'signup' ? 'Create account' : 'Send reset link'
+  const heading = mode === 'signin' ? 'Welcome back' : 'Create your account'
+  const subtitle = mode === 'signin' ? 'Sign in to continue to your ML workspace.' : 'Start building and managing your ML workflows.'
+  const eyebrow = mode === 'signin' ? 'YOUR ML WORKSPACE' : 'GET STARTED'
+  const submitLabel = mode === 'signin' ? 'Sign in' : 'Create account'
   const busyLabel = mode === 'signin' ? 'Signing in…' : 'Creating account…'
 
   function changeMode(next: AuthMode) {
     setMode(next)
     setError('')
-    setNotice('')
     setPassword('')
     setConfirmPassword('')
     setShowPassword(false)
@@ -815,14 +818,7 @@ function AuthDialog({ onAuthenticate }: { onAuthenticate: (mode: 'signin' | 'sig
   async function submit(event: React.FormEvent) {
     event.preventDefault()
     setError('')
-    setNotice('')
     const trimmedEmail = email.trim()
-    if (mode === 'forgot') {
-      if (!trimmedEmail) { setError('Enter the email address for your account.'); return }
-      if (!authEmailPattern.test(trimmedEmail)) { setError('Enter a valid email address.'); return }
-      setNotice('Password recovery is not available yet. Contact your workspace administrator to reset your password.')
-      return
-    }
     if (mode === 'signup' && !username.trim()) { setError('Enter your full name.'); return }
     if (!trimmedEmail) { setError('Enter your email address.'); return }
     if (!authEmailPattern.test(trimmedEmail)) { setError('Enter a valid email address.'); return }
@@ -841,74 +837,82 @@ function AuthDialog({ onAuthenticate }: { onAuthenticate: (mode: 'signin' | 'sig
 
   return <div className="auth-backdrop">
     <div className="auth-shell">
+      <section className="auth-brand-panel"><BrandLogo variant="white" size="auth" label="Autonomous ML orbital sphere"/><span className="auth-brand-wordmark">Autonomous ML<br/>Engineer</span><span className="auth-brand-description">A shared workspace for data, models, and the work between them.</span><span className="auth-brand-index">ENGINEERING INTELLIGENCE · 001</span></section>
       <section className="auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
-        <div className="auth-brand">
-          <span className="brand-mark"><span/><span/><span/><span/></span>
-          <span className="brand-name">autonomous<span className="brand-light">ml</span></span>
-          <span className="auth-brand-tag">ENGINEER</span>
-        </div>
         <div className="auth-heading">
           <div className="eyebrow">{eyebrow}</div>
           <h1 id="auth-title">{heading}<span className="heading-period">.</span></h1>
           <p className="auth-subtitle">{subtitle}</p>
         </div>
         <form className="auth-form" onSubmit={submit} noValidate>
-          {mode === 'signup' && <div className="auth-field">
-            <label htmlFor="auth-name">Full name</label>
-            <div className="auth-input">
-              <Icon name="user" size={17}/>
-              <input id="auth-name" autoComplete="name" maxLength={80} value={username} onChange={(event) => setUsername(event.target.value)} placeholder="Ada Lovelace"/>
-            </div>
-          </div>}
+          {mode === 'signup' && <AuthInput id="auth-name" label="Full name" icon="user" value={username} onChange={setUsername} autoComplete="name" maxLength={80} placeholder="Ada Lovelace"/>}
+          <AuthInput id="auth-email" label="Email address" icon="mail" type="email" value={email} onChange={setEmail} autoComplete="email" placeholder="you@company.com"/>
           <div className="auth-field">
-            <label htmlFor="auth-email">Email address</label>
-            <div className="auth-input">
-              <Icon name="mail" size={17}/>
-              <input id="auth-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@company.com"/>
-            </div>
-          </div>
-          {mode !== 'forgot' && <div className="auth-field">
             <div className="auth-label-row">
               <label htmlFor="auth-password">Password</label>
-              {mode === 'signin' && <button type="button" className="auth-link" onClick={() => changeMode('forgot')}>Forgot password?</button>}
             </div>
-            <div className="auth-input">
-              <Icon name="lock" size={17}/>
-              <input id="auth-password" type={showPassword ? 'text' : 'password'} autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder={mode === 'signin' ? 'Enter your password' : 'Create a password'}/>
-              <button type="button" className="auth-reveal" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword}>
-                <Icon name={showPassword ? 'eye-off' : 'eye'} size={17}/>
-              </button>
-            </div>
+            <AuthInput id="auth-password" label="" icon="lock" type={showPassword ? 'text' : 'password'} value={password} onChange={setPassword} autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} placeholder={mode === 'signin' ? 'Enter your password' : 'Create a password'} trailing={<button type="button" className="auth-reveal" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword}><Icon name={showPassword ? 'eye-off' : 'eye'} size={17}/></button>}/>
             {mode === 'signup' && <div className="password-strength" data-level={score}>
               <div className="strength-bars" aria-hidden="true"><span/><span/><span/><span/></div>
               <p className="strength-meta" aria-live="polite">{strengthHint}</p>
             </div>}
-          </div>}
-          {mode === 'signup' && <div className="auth-field">
-            <label htmlFor="auth-confirm-password">Confirm password</label>
-            <div className="auth-input">
-              <Icon name="lock" size={17}/>
-              <input id="auth-confirm-password" type={showConfirmPassword ? 'text' : 'password'} autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} placeholder="Re-enter your password"/>
-              <button type="button" className="auth-reveal" onClick={() => setShowConfirmPassword((visible) => !visible)} aria-label={showConfirmPassword ? 'Hide password' : 'Show password'} aria-pressed={showConfirmPassword}>
-                <Icon name={showConfirmPassword ? 'eye-off' : 'eye'} size={17}/>
-              </button>
-            </div>
-          </div>}
+          </div>
+          {mode === 'signin' && <p className="auth-recovery-note">For a password reset, contact your workspace administrator.</p>}
+          {mode === 'signup' && <AuthInput id="auth-confirm-password" label="Confirm password" icon="lock" type={showConfirmPassword ? 'text' : 'password'} value={confirmPassword} onChange={setConfirmPassword} autoComplete="new-password" placeholder="Re-enter your password" trailing={<button type="button" className="auth-reveal" onClick={() => setShowConfirmPassword((visible) => !visible)} aria-label={showConfirmPassword ? 'Hide password' : 'Show password'} aria-pressed={showConfirmPassword}><Icon name={showConfirmPassword ? 'eye-off' : 'eye'} size={17}/></button>}/>}
           {error && <div className="auth-alert auth-alert-error" role="alert">{error}</div>}
-          {notice && <div className="auth-alert auth-alert-info" role="status"><Icon name="clock" size={15}/><span>{notice}</span></div>}
           <button className="primary-button auth-submit" type="submit" disabled={loading}>
             {loading ? <><span className="auth-spinner" aria-hidden="true"/>{busyLabel}</> : <>{submitLabel}<Icon name="arrow" size={16}/></>}
           </button>
         </form>
-        {mode === 'signin'
-          ? <div className="auth-switch">Don't have an account? <button type="button" onClick={() => changeMode('signup')}>Create account</button></div>
-          : mode === 'signup'
-            ? <div className="auth-switch">Already have an account? <button type="button" onClick={() => changeMode('signin')}>Sign in</button></div>
-            : <div className="auth-switch"><button type="button" className="auth-back" onClick={() => changeMode('signin')}><Icon name="arrow" size={14}/>Back to sign in</button></div>}
+        {mode === 'signin' ? <div className="auth-switch">Don't have an account? <button type="button" onClick={() => changeMode('signup')}>Create account</button></div> : <div className="auth-switch">Already have an account? <button type="button" onClick={() => changeMode('signin')}>Sign in</button></div>}
+        <p className="auth-footnote"><Icon name="lock" size={13}/>Your sign-in stays available in this browser tab.</p>
       </section>
-      <p className="auth-footnote"><Icon name="lock" size={13}/>Sessions stay in memory. Sign in again after a page reload.</p>
     </div>
   </div>
+}
+
+function PublicLanding({ onAuthenticate }: { onAuthenticate: (mode: AuthMode) => void }) {
+  const particlePointer = useRef({ x: 0, y: 0, on: false })
+  return <main className="public-landing">
+    <header className="landing-header">
+      <div className="landing-brand" aria-label="Autonomous ML Engineer">
+        <BrandLogo variant="white" size="sidebar" label="" />
+        <span>Autonomous ML<br/><small>ENGINEER</small></span>
+      </div>
+      <div className="landing-auth-actions">
+        <button className="landing-login" type="button" onClick={() => onAuthenticate('signin')}>Log in</button>
+        <button className="landing-signup" type="button" onClick={() => onAuthenticate('signup')}>Sign up <Icon name="arrow" size={15}/></button>
+      </div>
+    </header>
+
+    <section className="landing-hero" aria-label="Meet your ML engineer"
+      onPointerMove={(event) => { if (event.pointerType !== 'touch') particlePointer.current = { x: event.clientX, y: event.clientY, on: true } }}
+      onPointerLeave={() => { particlePointer.current = { ...particlePointer.current, on: false } }}>
+      <div className="particle-layer">
+        <ParticleAgent state="idle" followCursor={true} pointerRef={particlePointer} className="landing-particle-agent"/>
+      </div>
+      <div className="hero-text-layer">
+        <div className="landing-side-copy landing-copy-left">
+          <div className="landing-label">01 / THE QUESTION</div>
+          <h1>Wanna<br/>build ML?</h1>
+          <p>Start with curiosity.<br/>We’ll handle the workflow.</p>
+        </div>
+        <div className="landing-side-copy landing-copy-right">
+          <div className="landing-label">02 / THE POSSIBILITY</div>
+          <h2>What if data<br/>could do more?</h2>
+          <p>Train. Discover. Predict.<br/>Make intelligence yours.</p>
+        </div>
+        <div className="landing-figure-caption">MEET YOUR ML ENGINEER</div>
+      </div>
+    </section>
+
+    <section className="landing-bottom">
+      <h2>From curiosity to intelligence.</h2>
+      <p>One workspace. From raw data to trained models.</p>
+      <button className="landing-start" type="button" onClick={() => onAuthenticate('signup')}>Get started <Icon name="arrow" size={16}/></button>
+    </section>
+    <div className="landing-footer"><span>DATA · MODELS · DISCOVERY</span><span>AUTONOMOUS ML ENGINEER <i>·</i> 001</span></div>
+  </main>
 }
 
 function App() {
@@ -922,16 +926,32 @@ function App() {
   const [deleteDataset, setDeleteDataset] = useState<Dataset | null>(null)
   const [toast, setToast] = useState('')
   const [user, setUser] = useState<AuthUser | null>(null)
-  const [token, setToken] = useState<string | null>(null)
+  const [token, setToken] = useState<string | null>(readSessionToken)
+  const [restoringSession, setRestoringSession] = useState(() => Boolean(readSessionToken()))
+  const [authMode, setAuthMode] = useState<AuthMode | null>(null)
   const [allVersions, setAllVersions] = useState<PreprocessedDatasetRecord[]>([])
   const [profileOpen, setProfileOpen] = useState(false)
-  const pageTitle = page === 'Home' ? 'Workspace' : page
+  const [unreadCount, setUnreadCount] = useState<number | null>(null)
+  const updateUnreadCount = useCallback((count: number) => setUnreadCount(count), [])
+
+  useEffect(() => {
+    const storedToken = readSessionToken()
+    if (!storedToken) { setRestoringSession(false); return }
+    let active = true
+    getCurrentUser(storedToken).then((currentUser) => {
+      if (active) { setUser(currentUser); setPage('Home') }
+    }).catch(() => {
+      try { window.sessionStorage.removeItem('autonomous-ml-access-token') } catch { /* storage may be unavailable */ }
+      if (active) setToken(null)
+    }).finally(() => { if (active) setRestoringSession(false) })
+    return () => { active = false }
+  }, [])
 
   function navigate(next: Page) { setPage(next); setMobileNav(false); window.scrollTo({ top: 0, behavior: 'smooth' }) }
   function notify(message: string) { setToast(message); window.setTimeout(() => setToast(''), 2800) }
 
   useEffect(() => {
-    if (!token) return
+    if (!token || !user) return
     let active = true
     setDatasetsState('loading')
     setDatasetsError(null)
@@ -942,6 +962,7 @@ function App() {
     }).catch((reason: unknown) => {
       if (!active) return
       if (reason instanceof ApiError && reason.status === 401) {
+        try { window.sessionStorage.removeItem('autonomous-ml-access-token') } catch { /* storage may be unavailable */ }
         setToken(null)
         setUser(null)
         setDatasets([])
@@ -952,7 +973,7 @@ function App() {
       setDatasetsState('error')
     })
     return () => { active = false }
-  }, [token, reloadDatasets])
+  }, [token, user, reloadDatasets])
 
   async function authenticate(mode: 'signin' | 'signup', username: string, email: string, password: string) {
     if (mode === 'signup') await registerUser(username, email, password)
@@ -961,8 +982,10 @@ function App() {
     setDatasets([])
     setDatasetsError(null)
     setDatasetsState('loading')
+    try { window.sessionStorage.setItem('autonomous-ml-access-token', session.access_token) } catch { /* storage may be unavailable; memory session remains usable */ }
     setToken(session.access_token)
     setUser(currentUser)
+    setAuthMode(null)
     setPage('Home')
   }
 
@@ -974,6 +997,7 @@ function App() {
   }
 
   function signOut() {
+    try { window.sessionStorage.removeItem('autonomous-ml-access-token') } catch { /* storage may be unavailable */ }
     setToken(null)
     setUser(null)
     setDatasets([])
@@ -982,6 +1006,7 @@ function App() {
     setPreviewDataset(null)
     setDeleteDataset(null)
     setProfileOpen(false)
+    setAuthMode(null)
     setPage('Home')
   }
 
@@ -1049,18 +1074,21 @@ function App() {
     }
   }
 
-  if (!user || !token) return <AuthDialog onAuthenticate={authenticate}/>
+  if (restoringSession) return <main className="session-restore" role="status"><BrandLogo variant="white" size="sidebar" label=""/><span>Returning to your workspace…</span></main>
+  if (!user || !token) return authMode
+    ? <AuthDialog key={authMode} initialMode={authMode} onAuthenticate={authenticate}/>
+    : <PublicLanding onAuthenticate={setAuthMode}/>
   return <div className="app-shell">
     {mobileNav && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileNav(false)}/>}
     <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
-      <button className="brand brand-button" onClick={() => navigate('Home')}><span className="brand-mark"><span/><span/><span/><span/></span><span className="brand-name">autonomous<span className="brand-light">ml</span></span><span className="brand-version">ENGINEER</span></button>
+      <button className="brand brand-button" onClick={() => navigate('Home')}><BrandLogo variant="white" size="sidebar" label="Go to Autonomous ML home"/><span className="brand-name">Autonomous ML</span><span className="brand-version">ENGINEER</span></button>
       <div className="workspace-switcher"><span className="workspace-avatar">{user.username.charAt(0).toUpperCase()}</span><span className="workspace-copy"><strong>{user.username}'s workspace</strong><small>Shared account</small></span></div>
-      <div className="nav-label">WORKSPACE</div><nav className="primary-nav" aria-label="Main navigation">{navigation.map((item) => <button key={item.label} className={`nav-item ${page === item.label ? 'nav-active' : ''}`} aria-current={page === item.label ? 'page' : undefined} onClick={() => navigate(item.label)}><Icon name={item.icon} size={17}/><span>{item.label}</span></button>)}</nav>
-      <div className="sidebar-bottom"><div className="help-card"><div className="help-orbit"><Icon name="spark" size={16}/></div><strong>Your ML workspace<br/>starts with data.</strong><span>Bring in a dataset to explore it.</span><button onClick={() => navigate('Datasets')}>Explore datasets <Icon name="arrow" size={14}/></button></div><div className="profile-container"><button className="profile-row profile-trigger" aria-expanded={profileOpen} onClick={() => setProfileOpen((open) => !open)}><div className="profile-avatar">{user.username.charAt(0).toUpperCase()}</div><div className="profile-info"><strong>{user.username}</strong><span>{user.email}</span></div><Icon name="chevron" size={15}/></button>{profileOpen && <div className="profile-menu"><strong>{user.username}</strong><span>{user.email}</span><button onClick={() => setProfileOpen(false)}>Account <small>Profile settings coming soon</small></button><button className="signout-button" onClick={signOut}>Sign out</button></div>}</div></div>
+      <div className="nav-label">WORKSPACE</div><TreeNav items={navigation} activeId={page} onSelect={(id) => { const destination = navigation.find((item) => item.id === id); if (destination) navigate(destination.id) }}/>
+      <div className="sidebar-bottom"><div className="profile-container"><button className="profile-row profile-trigger" aria-expanded={profileOpen} onClick={() => setProfileOpen((open) => !open)}><div className="profile-avatar">{user.username.charAt(0).toUpperCase()}</div><div className="profile-info"><strong>{user.username}</strong><span>{user.email}</span></div><Icon name="chevron" size={15}/></button>{profileOpen && <div className="profile-menu"><strong>{user.username}</strong><span>{user.email}</span><button onClick={() => setProfileOpen(false)}>Account <small>Profile settings coming soon</small></button><button className="signout-button" onClick={signOut}>Sign out</button></div>}</div></div>
     </aside>
-    <main className="main-area"><header className="topbar"><button className="mobile-menu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><Icon name="menu"/></button><div className="breadcrumbs"><button onClick={() => navigate('Home')}>Workspace</button><Icon name="chevron" size={13}/><strong>{pageTitle}</strong></div><div className="topbar-actions"><button className="icon-button notification-button" aria-label="Notifications" onClick={() => navigate('System Monitoring')}><Icon name="bell" size={18}/></button><span className="topbar-divider"/><span className="topbar-date">{user.username}</span><span className="topbar-user-avatar">{user.username.charAt(0).toUpperCase()}</span></div></header>
+    <main className="main-area"><header className="topbar"><button className="mobile-menu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><Icon name="menu"/></button><div className="breadcrumbs"><button onClick={() => navigate('Home')}>Workspace</button><Icon name="chevron" size={13}/><strong>{page === 'Home' ? 'Overview' : page}</strong></div><div className="topbar-actions"><button className="icon-button notification-button" aria-label={unreadCount == null ? 'Notifications' : `${unreadCount} unread notifications`} onClick={() => navigate('System Monitoring')}><Icon name="bell" size={18}/>{unreadCount != null && unreadCount > 0 && <span className="notification-count">{unreadCount > 99 ? '99+' : unreadCount}</span>}</button><span className="topbar-divider"/><span className="topbar-date">{user.username}</span><span className="topbar-user-avatar">{user.username.charAt(0).toUpperCase()}</span></div></header>
       <div className="content">
-        {page === 'Home' && <HomePage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} onRetry={() => setReloadDatasets((current) => current + 1)} onNavigate={navigate} username={user.username} token={token ?? ''} onSessionExpired={expireSessionOnUnauthorized}/>}
+        {page === 'Home' && <HomePage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} onRetry={() => setReloadDatasets((current) => current + 1)} onNavigate={navigate} token={token ?? ''} onSessionExpired={expireSessionOnUnauthorized} onUnreadCount={updateUnreadCount}/>}
         {page === 'Datasets' && <DatasetPage datasets={datasets} state={datasetsState} error={datasetsError} onRetry={() => setReloadDatasets((current) => current + 1)} onUpload={uploadDataset} onDelete={setDeleteDataset} onPreview={previewDatasetFile} onPreviewVersion={(dataset) => setPreviewDataset(dataset)} onSelectVersion={(version) => { notify(`Selected ${version.name} (v${version.version_number ?? '—'}). It can be previewed here; pipeline integration is a next step.`); }} token={token} onSessionExpired={expireSessionOnUnauthorized} onVersionsLoaded={(versions) => setAllVersions(versions)}/>}
         {page === 'Visualize' && <VisualizationPage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} token={token} onRetry={() => setReloadDatasets((current) => current + 1)} onGoToDatasets={() => navigate('Datasets')} onSessionExpired={expireSessionOnUnauthorized}/>}
         {page === 'Pipeline' && <PipelinePage datasets={datasets} datasetState={datasetsState} datasetError={datasetsError} versions={allVersions} onRetry={() => setReloadDatasets((current) => current + 1)} onNavigate={navigate} token={token ?? ''} onSessionExpired={expireSessionOnUnauthorized}/>}

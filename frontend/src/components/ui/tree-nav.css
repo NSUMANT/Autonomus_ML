@@ -1,0 +1,111 @@
+.tree-nav {
+  --tree-rail: #424242;
+  --tree-accent: #d8d7d2;
+  --tree-marker: #f5f4f0;
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  padding: 0;
+  color: #b5b5b5;
+  font-family: Inter, Arial, sans-serif;
+}
+
+.tree-nav-rail,
+.tree-nav-accent,
+.tree-nav-terminal,
+.tree-nav-marker,
+.tree-nav-background {
+  position: absolute;
+  pointer-events: none;
+}
+
+.tree-nav-rail {
+  z-index: -1;
+  top: 15px;
+  bottom: 15px;
+  left: 11px;
+  width: 1px;
+  background: var(--tree-rail);
+}
+
+.tree-nav-terminal {
+  z-index: 1;
+  bottom: 12px;
+  left: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #555;
+}
+
+.tree-nav-accent {
+  z-index: 1;
+  top: 0;
+  left: 10px;
+  width: 2px;
+  height: 44px;
+  border-radius: 1px;
+  background: var(--tree-accent);
+}
+
+.tree-nav-marker {
+  z-index: 2;
+  top: 0;
+  left: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
+  background: var(--tree-marker);
+  transform: rotate(45deg);
+}
+
+.tree-nav-background {
+  z-index: -1;
+  top: 0;
+  right: 0;
+  left: 20px;
+  border-radius: 4px;
+  background: #303030;
+  will-change: transform;
+}
+
+.tree-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tree-nav-entry { min-width: 0; margin: 0; padding: 0; }
+
+.tree-nav-button {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  align-items: center;
+  padding: 0 12px 0 24px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #b5b5b5;
+  font: 400 13px/1.25 Inter, Arial, sans-serif;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tree-nav-button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tree-nav-button:hover { background: transparent; color: #f5f4f0; }
+.tree-nav-button.is-active { color: #fff; font-weight: 600; }
+.tree-nav-button:focus-visible { position: relative; z-index: 3; outline: 2px solid #b5b5b5; outline-offset: -2px; }
+
+@media (hover: none) {
+  .tree-nav-button:hover { color: #b5b5b5; }
+  .tree-nav-button.is-active:hover { color: #fff; }
+}

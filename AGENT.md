@@ -266,6 +266,12 @@ This section describes planned project scope, not implementation status. `PROGRE
 15. Avoid unnecessary complexity.
 16. Document important architecture decisions.
 
+### Frontend design and assets
+
+- The web workspace follows the Android editorial theme: `#F5F5F3` background, `#FAFAF8` surfaces, `#171717` ink, `#626262` secondary text, and `#DFDFDF` borders. Use Cormorant Garamond for editorial headings, Inter for interface text, and IBM Plex Mono for technical labels and metrics.
+- Reuse the generated orbital sphere variants through `frontend/src/BrandLogo.tsx`; retain the official proportions and black/white artwork. Keep web brand assets and font files in `frontend/public/` with the supplied font licence notices. `frontend/Dockerfile` must copy `public/` into the image.
+- Keep new web presentation tokens and component rules in `frontend/src/editorial.css`; use component-scoped selectors and keep legacy `styles.css` for the existing workflow-specific rules. Sidebar hover and active states are monochrome. Auth inputs use one wrapper border and borderless inner inputs.
+
 The system should gradually evolve from an automated ML pipeline into a more autonomous ML engineering platform.
 
 ---

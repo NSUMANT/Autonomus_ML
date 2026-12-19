@@ -7,6 +7,7 @@ RUN npm ci
 
 COPY index.html ./
 COPY src/ src/
+COPY public/ public/
 COPY vite.config.ts ./
 COPY tsconfig*.json ./
 

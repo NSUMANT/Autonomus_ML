@@ -358,8 +358,8 @@ export function VisualizationPage({
     <>
       <div className="page-heading">
         <div>
-          <div className="eyebrow"><span className="live-dot" /> DATA EXPLORATION</div>
-          <h1>Visualize<span className="heading-period">.</span></h1>
+          <div className="eyebrow">03 — DATA EXPLORATION</div>
+          <h1>Explore data<span className="heading-period">.</span></h1>
           <p className="page-subtitle">Select one of your uploaded datasets and build an interactive chart from its actual values — no training run required.</p>
         </div>
         <span className="demo-badge">ACCOUNT DATA</span>
