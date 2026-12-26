@@ -115,7 +115,7 @@ export function TreeNav({ items, activeId, onSelect, label = 'Workspace navigati
   if (!items.length) return null
 
   return (
-    <nav ref={navRef} className={`tree-nav ${className}`.trim()} aria-label={label} onPointerLeave={() => moveTo(activeId)} onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) moveTo(activeId) }}>
+    <nav ref={navRef} className={`tree-nav ${className}`.trim()} aria-label={label}>
       <div className="tree-nav-rail" aria-hidden="true" />
       <div className="tree-nav-terminal" aria-hidden="true" />
       <motion.div className="tree-nav-background" style={{ y: backgroundY, height: backgroundHeight, backgroundColor, opacity: backgroundOpacity }} aria-hidden="true" />
@@ -131,8 +131,6 @@ export function TreeNav({ items, activeId, onSelect, label = 'Workspace navigati
                 data-tree-nav-item={item.id}
                 className={`tree-nav-button${selected ? ' is-active' : ''}`}
                 aria-current={selected ? 'page' : undefined}
-                onPointerEnter={(event) => { if (event.pointerType !== 'touch') moveTo(item.id) }}
-                onFocus={() => moveTo(item.id)}
                 onClick={() => onSelect(item.id)}
               >
                 <span>{item.label}</span>

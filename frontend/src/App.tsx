@@ -32,6 +32,19 @@ const navigation: (TreeNavItem & { id: Page })[] = [
   { id: 'System Monitoring', label: 'System Monitoring' },
 ]
 
+function readWorkspacePage(): Page {
+  try {
+    const savedPage = window.sessionStorage.getItem('autonomous-ml-workspace-page')
+    return navigation.find((item) => item.id === savedPage)?.id ?? 'Home'
+  } catch {
+    return 'Home'
+  }
+}
+
+function saveWorkspacePage(page: Page) {
+  try { window.sessionStorage.setItem('autonomous-ml-workspace-page', page) } catch { /* storage may be unavailable */ }
+}
+
 const classificationAlgorithms = ['Logistic Regression', 'Decision Tree', 'Random Forest', 'XGBoost', 'Support Vector Machine']
 const regressionAlgorithms = ['Linear Regression', 'Decision Tree Regressor', 'Random Forest Regressor', 'XGBoost Regressor', 'Support Vector Regressor']
 
@@ -138,7 +151,8 @@ function Metric({ label, value }: { label: string; value: string }) {
 }
 
 function AuthInput({ id, label, icon, value, onChange, type = 'text', placeholder, autoComplete, trailing, maxLength }: { id: string; label?: string; icon: IconName; value: string; onChange: (value: string) => void; type?: string; placeholder: string; autoComplete: string; trailing?: React.ReactNode; maxLength?: number }) {
-  return <div className={label ? 'auth-field' : 'auth-control'}>{label && <label htmlFor={id}>{label}</label>}<div className="auth-input"><Icon name={icon} size={17}/><input id={id} type={type} autoComplete={autoComplete} maxLength={maxLength} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder}/>{trailing}</div></div>
+  const isEmail = type === 'email'
+  return <div className={label ? 'auth-field' : 'auth-control'}>{label && <label htmlFor={id}>{label}</label>}<div className="auth-input"><Icon name={icon} size={17}/><input id={id} type={type} inputMode={isEmail ? 'email' : undefined} autoComplete={autoComplete} autoCapitalize={isEmail ? 'none' : undefined} autoCorrect={isEmail ? 'off' : undefined} spellCheck={isEmail ? false : undefined} maxLength={maxLength} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder}/>{trailing}</div></div>
 }
 
 function HomePage({ datasets, datasetState, datasetError, onRetry, onNavigate, token, onSessionExpired, onUnreadCount }: { datasets: Dataset[]; datasetState: 'loading' | 'ready' | 'error'; datasetError: string | null; onRetry: () => void; onNavigate: (page: Page) => void; token: string; onSessionExpired: (reason: unknown) => void; onUnreadCount: (count: number) => void }) {
@@ -771,6 +785,21 @@ type AuthUser = ApiUser
 
 type AuthMode = 'signin' | 'signup'
 
+type ExperienceState =
+  | 'LANDING_IDLE'
+  | 'AUTH_ENTERING'
+  | 'AUTH_IDLE'
+  | 'AUTH_READING'
+  | 'AUTH_SUBMITTING'
+  | 'AUTH_ERROR'
+  | 'AUTH_SUCCESS'
+  | 'AUTH_EXITING'
+  | 'WELCOME_SPEAKING'
+  | 'WELCOME_COMPLETE'
+  | 'FIGURE_EXITING'
+  | 'WORKSPACE_ENTERING'
+  | 'WORKSPACE_READY'
+
 const authEmailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 function passwordStrength(password: string) {
@@ -782,7 +811,40 @@ function passwordStrength(password: string) {
   return Math.min(score, 4)
 }
 
-function AuthDialog({ onAuthenticate, initialMode = 'signin' }: { onAuthenticate: (mode: 'signin' | 'signup', username: string, email: string, password: string) => Promise<void>; initialMode?: AuthMode }) {
+function TypewriterWelcome({ onComplete }: { onComplete: () => void }) {
+  const [visibleText, setVisibleText] = useState('')
+  const completeRef = useRef(onComplete)
+  completeRef.current = onComplete
+  const message = "Let's turn curiosity into intelligence."
+
+  useEffect(() => {
+    let index = 0
+    let timer = 0
+    let active = true
+    const typeNext = () => {
+      if (!active) return
+      index += 1
+      setVisibleText(message.slice(0, index))
+      if (index >= message.length) {
+        completeRef.current()
+        return
+      }
+      const typedCharacter = message[index - 1]
+      const punctuationPause = typedCharacter === ',' ? 190 : typedCharacter === '.' ? 280 : 0
+      timer = window.setTimeout(typeNext, 47 + punctuationPause)
+    }
+    timer = window.setTimeout(typeNext, 100)
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [message])
+
+  const finished = visibleText.length === message.length
+  return <div className="welcome-message-reserve">
+    <p className="welcome-typewriter" aria-hidden="true">{visibleText}{!finished && <span className="welcome-caret"/>}</p>
+    {finished && <span className="sr-only" role="status">{message}</span>}
+  </div>
+}
+
+function AuthDialog({ onAuthenticate, initialMode = 'signin', active, onActivity, onModeChange, onBackHome, transitionState, onFormExited }: { onAuthenticate: (mode: 'signin' | 'signup', username: string, email: string, password: string) => Promise<void>; initialMode?: AuthMode; active: boolean; onActivity: (activity: 'reading' | 'thinking' | 'error' | 'idle') => void; onModeChange: (mode: AuthMode) => void; onBackHome: () => void; transitionState: ExperienceState; onFormExited: () => void }) {
   const [mode, setMode] = useState<AuthMode>(initialMode)
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
@@ -792,6 +854,10 @@ function AuthDialog({ onAuthenticate, initialMode = 'signin' }: { onAuthenticate
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const submitting = useRef(false)
+  const formExiting = transitionState === 'AUTH_EXITING'
+  const formLocked = loading || formExiting || transitionState === 'AUTH_SUCCESS'
+  useEffect(() => { setMode(initialMode) }, [initialMode])
   const score = passwordStrength(password)
   const strengthHint = score === 0
     ? 'Use 8 or more characters with a mix of letters, numbers, and symbols.'
@@ -799,13 +865,15 @@ function AuthDialog({ onAuthenticate, initialMode = 'signin' }: { onAuthenticate
     : score === 2 ? 'Fair password — add a number or symbol.'
     : score === 3 ? 'Good password.'
     : 'Strong password.'
-  const heading = mode === 'signin' ? 'Welcome back' : 'Create your account'
-  const subtitle = mode === 'signin' ? 'Sign in to continue to your ML workspace.' : 'Start building and managing your ML workflows.'
+  const heading = mode === 'signin' ? 'Welcome back' : 'Build something intelligent'
+  const subtitle = mode === 'signin' ? 'Sign in to your ML workspace.' : 'Your journey from data to discovery starts here.'
   const eyebrow = mode === 'signin' ? 'YOUR ML WORKSPACE' : 'GET STARTED'
   const submitLabel = mode === 'signin' ? 'Sign in' : 'Create account'
   const busyLabel = mode === 'signin' ? 'Signing in…' : 'Creating account…'
 
   function changeMode(next: AuthMode) {
+    onActivity('idle')
+    onModeChange(next)
     setMode(next)
     setError('')
     setPassword('')
@@ -817,80 +885,106 @@ function AuthDialog({ onAuthenticate, initialMode = 'signin' }: { onAuthenticate
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
+    if (submitting.current || formLocked) return
     setError('')
     const trimmedEmail = email.trim()
-    if (mode === 'signup' && !username.trim()) { setError('Enter your full name.'); return }
-    if (!trimmedEmail) { setError('Enter your email address.'); return }
-    if (!authEmailPattern.test(trimmedEmail)) { setError('Enter a valid email address.'); return }
-    if (!password) { setError('Enter your password.'); return }
-    if (mode === 'signup' && password.length < 8) { setError('Password must be at least 8 characters.'); return }
-    if (mode === 'signup' && password !== confirmPassword) { setError('Passwords do not match.'); return }
+    if (mode === 'signup' && !username.trim()) { setError('Enter your full name.'); onActivity('error'); return }
+    if (!trimmedEmail) { setError('Enter your email address.'); onActivity('error'); return }
+    if (!authEmailPattern.test(trimmedEmail)) { setError('Enter a valid email address.'); onActivity('error'); return }
+    if (!password) { setError('Enter your password.'); onActivity('error'); return }
+    if (mode === 'signup' && password.length < 8) { setError('Password must be at least 8 characters.'); onActivity('error'); return }
+    if (mode === 'signup' && password !== confirmPassword) { setError('Passwords do not match.'); onActivity('error'); return }
+    submitting.current = true
     setLoading(true)
+    onActivity('thinking')
     try {
       await onAuthenticate(mode, username.trim(), trimmedEmail, password)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Authentication failed. Please try again.')
+      onActivity('error')
     } finally {
+      submitting.current = false
       setLoading(false)
     }
   }
 
-  return <div className="auth-backdrop">
+  return <div className={`auth-backdrop ${active ? 'auth-active' : ''} ${formExiting ? 'auth-exiting' : ''}`} aria-hidden={!active}>
     <div className="auth-shell">
       <section className="auth-brand-panel"><BrandLogo variant="white" size="auth" label="Autonomous ML orbital sphere"/><span className="auth-brand-wordmark">Autonomous ML<br/>Engineer</span><span className="auth-brand-description">A shared workspace for data, models, and the work between them.</span><span className="auth-brand-index">ENGINEERING INTELLIGENCE · 001</span></section>
-      <section className="auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <section className={`auth-card${error ? ' has-auth-error' : ''}`} role="region" aria-labelledby="auth-title" aria-busy={loading} inert={!active || formLocked} onTransitionEnd={(event) => { if (event.target === event.currentTarget && event.propertyName === 'transform' && formExiting) onFormExited() }}>
+        <div className="auth-public-top"><BrandLogo variant="white" size="sidebar" label="Autonomous ML Engineer"/><button type="button" onClick={onBackHome} disabled={formLocked}>← Back to home</button></div>
+        <div className="auth-content" key={mode}>
         <div className="auth-heading">
           <div className="eyebrow">{eyebrow}</div>
           <h1 id="auth-title">{heading}<span className="heading-period">.</span></h1>
           <p className="auth-subtitle">{subtitle}</p>
         </div>
         <form className="auth-form" onSubmit={submit} noValidate>
-          {mode === 'signup' && <AuthInput id="auth-name" label="Full name" icon="user" value={username} onChange={setUsername} autoComplete="name" maxLength={80} placeholder="Ada Lovelace"/>}
-          <AuthInput id="auth-email" label="Email address" icon="mail" type="email" value={email} onChange={setEmail} autoComplete="email" placeholder="you@company.com"/>
+          {mode === 'signup' && <AuthInput id="auth-name" label="Full name" icon="user" value={username} onChange={(value) => { setUsername(value); setError(''); onActivity('reading') }} autoComplete="name" maxLength={80} placeholder="Ada Lovelace"/>}
+          <AuthInput id="auth-email" label="Email address" icon="mail" type="email" value={email} onChange={(value) => { setEmail(value); setError(''); onActivity('reading') }} autoComplete="email" placeholder="Enter your email"/>
           <div className="auth-field">
             <div className="auth-label-row">
               <label htmlFor="auth-password">Password</label>
             </div>
-            <AuthInput id="auth-password" label="" icon="lock" type={showPassword ? 'text' : 'password'} value={password} onChange={setPassword} autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} placeholder={mode === 'signin' ? 'Enter your password' : 'Create a password'} trailing={<button type="button" className="auth-reveal" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword}><Icon name={showPassword ? 'eye-off' : 'eye'} size={17}/></button>}/>
+            <AuthInput id="auth-password" label="" icon="lock" type={showPassword ? 'text' : 'password'} value={password} onChange={(value) => { setPassword(value); setError(''); onActivity('reading') }} autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} placeholder={mode === 'signin' ? 'Enter your password' : 'Create a password'} trailing={<button type="button" className="auth-reveal" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword}><Icon name={showPassword ? 'eye-off' : 'eye'} size={17}/></button>}/>
             {mode === 'signup' && <div className="password-strength" data-level={score}>
               <div className="strength-bars" aria-hidden="true"><span/><span/><span/><span/></div>
               <p className="strength-meta" aria-live="polite">{strengthHint}</p>
             </div>}
           </div>
           {mode === 'signin' && <p className="auth-recovery-note">For a password reset, contact your workspace administrator.</p>}
-          {mode === 'signup' && <AuthInput id="auth-confirm-password" label="Confirm password" icon="lock" type={showConfirmPassword ? 'text' : 'password'} value={confirmPassword} onChange={setConfirmPassword} autoComplete="new-password" placeholder="Re-enter your password" trailing={<button type="button" className="auth-reveal" onClick={() => setShowConfirmPassword((visible) => !visible)} aria-label={showConfirmPassword ? 'Hide password' : 'Show password'} aria-pressed={showConfirmPassword}><Icon name={showConfirmPassword ? 'eye-off' : 'eye'} size={17}/></button>}/>}
+          {mode === 'signup' && <AuthInput id="auth-confirm-password" label="Confirm password" icon="lock" type={showConfirmPassword ? 'text' : 'password'} value={confirmPassword} onChange={(value) => { setConfirmPassword(value); setError(''); onActivity('reading') }} autoComplete="new-password" placeholder="Re-enter your password" trailing={<button type="button" className="auth-reveal" onClick={() => setShowConfirmPassword((visible) => !visible)} aria-label={showConfirmPassword ? 'Hide password' : 'Show password'} aria-pressed={showConfirmPassword}><Icon name={showConfirmPassword ? 'eye-off' : 'eye'} size={17}/></button>}/>}
           {error && <div className="auth-alert auth-alert-error" role="alert">{error}</div>}
-          <button className="primary-button auth-submit" type="submit" disabled={loading}>
+          <button className="primary-button auth-submit" type="submit" disabled={formLocked}>
             {loading ? <><span className="auth-spinner" aria-hidden="true"/>{busyLabel}</> : <>{submitLabel}<Icon name="arrow" size={16}/></>}
           </button>
         </form>
-        {mode === 'signin' ? <div className="auth-switch">Don't have an account? <button type="button" onClick={() => changeMode('signup')}>Create account</button></div> : <div className="auth-switch">Already have an account? <button type="button" onClick={() => changeMode('signin')}>Sign in</button></div>}
+        {mode === 'signin' ? <div className="auth-switch">Don't have an account? <button type="button" disabled={formLocked} onClick={() => changeMode('signup')}>Create account</button></div> : <div className="auth-switch">Already have an account? <button type="button" disabled={formLocked} onClick={() => changeMode('signin')}>Sign in</button></div>}
         <p className="auth-footnote"><Icon name="lock" size={13}/>Your sign-in stays available in this browser tab.</p>
+        </div>
       </section>
     </div>
   </div>
 }
 
-function PublicLanding({ onAuthenticate }: { onAuthenticate: (mode: AuthMode) => void }) {
+function PublicLanding({ view, onAuthenticate, activity, onActivity, onModeChange, onBackHome, onAuthenticateRequest, transitionState, onAuthFormExited, onFigureCentered, onWelcomeComplete, onWelcomeFadeComplete, onSkipIntro, onRendererUnavailable }: { view: AuthMode | null; onAuthenticate: (mode: AuthMode) => void; activity: 'idle' | 'reading' | 'thinking' | 'error'; onActivity: (activity: 'reading' | 'thinking' | 'error' | 'idle') => void; onModeChange: (mode: AuthMode) => void; onBackHome: () => void; onAuthenticateRequest: (mode: 'signin' | 'signup', username: string, email: string, password: string) => Promise<void>; transitionState: ExperienceState; onAuthFormExited: () => void; onFigureCentered: () => void; onWelcomeComplete: () => void; onWelcomeFadeComplete: () => void; onSkipIntro: () => void; onRendererUnavailable: () => void }) {
   const particlePointer = useRef({ x: 0, y: 0, on: false })
-  return <main className="public-landing">
+  const positionRef = useRef(0.5)
+
+  const welcomeActive = transitionState === 'WELCOME_SPEAKING' || transitionState === 'WELCOME_COMPLETE' || transitionState === 'FIGURE_EXITING'
+  const authSceneActive = Boolean(view) || transitionState === 'WORKSPACE_ENTERING'
+  const authDialogVisible = Boolean(view) && ['AUTH_ENTERING', 'AUTH_IDLE', 'AUTH_READING', 'AUTH_SUBMITTING', 'AUTH_ERROR', 'AUTH_SUCCESS', 'AUTH_EXITING'].includes(transitionState)
+  const particleState = welcomeActive ? (transitionState === 'WELCOME_SPEAKING' ? 'speaking' : 'idle') : activity
+  const skipVisible = transitionState === 'AUTH_EXITING' || welcomeActive
+  const figureCentered = ['AUTH_EXITING', 'WELCOME_SPEAKING', 'WELCOME_COMPLETE', 'FIGURE_EXITING', 'WORKSPACE_ENTERING'].includes(transitionState)
+  const figurePositionClass = view && !figureCentered ? 'is-auth-right' : 'is-centered'
+
+  return <main className={`public-landing public-experience ${authSceneActive ? 'public-auth-active' : ''} ${transitionState === 'WORKSPACE_ENTERING' ? 'public-workspace-entering' : ''} ${transitionState === 'FIGURE_EXITING' || transitionState === 'WORKSPACE_ENTERING' ? 'public-figure-exiting' : ''}`} onPointerMove={(event) => { if (event.pointerType !== 'touch') particlePointer.current = { x: event.clientX, y: event.clientY, on: true } }} onPointerLeave={() => { particlePointer.current = { ...particlePointer.current, on: false } }}>
+    <div className="public-particle-layer" aria-hidden="true">
+      <div className={`public-particle-position ${figurePositionClass}`} onTransitionEnd={(event) => {
+        if (event.target === event.currentTarget && event.propertyName === 'transform' && transitionState === 'AUTH_EXITING') onFigureCentered()
+      }}>
+        <div className={`public-particle-visual ${transitionState === 'FIGURE_EXITING' || transitionState === 'WORKSPACE_ENTERING' ? 'is-exiting' : ''}`} onTransitionEnd={(event) => {
+          if (event.target === event.currentTarget && event.propertyName === 'opacity' && transitionState === 'FIGURE_EXITING') onWelcomeFadeComplete()
+        }}>
+          <ParticleAgent state={particleState} followCursor={true} pointerRef={particlePointer} positionRef={positionRef} onRendererUnavailable={onRendererUnavailable} className="public-particle-agent"/>
+        </div>
+      </div>
+    </div>
+    <div className="landing-content-layer" aria-hidden={authSceneActive} inert={authSceneActive}>
     <header className="landing-header">
       <div className="landing-brand" aria-label="Autonomous ML Engineer">
         <BrandLogo variant="white" size="sidebar" label="" />
         <span>Autonomous ML<br/><small>ENGINEER</small></span>
       </div>
       <div className="landing-auth-actions">
-        <button className="landing-login" type="button" onClick={() => onAuthenticate('signin')}>Log in</button>
+      <button className="landing-login" type="button" onClick={() => onAuthenticate('signin')}>Log in</button>
         <button className="landing-signup" type="button" onClick={() => onAuthenticate('signup')}>Sign up <Icon name="arrow" size={15}/></button>
       </div>
     </header>
 
     <section className="landing-hero" aria-label="Meet your ML engineer"
-      onPointerMove={(event) => { if (event.pointerType !== 'touch') particlePointer.current = { x: event.clientX, y: event.clientY, on: true } }}
-      onPointerLeave={() => { particlePointer.current = { ...particlePointer.current, on: false } }}>
-      <div className="particle-layer">
-        <ParticleAgent state="idle" followCursor={true} pointerRef={particlePointer} className="landing-particle-agent"/>
-      </div>
+      >
       <div className="hero-text-layer">
         <div className="landing-side-copy landing-copy-left">
           <div className="landing-label">01 / THE QUESTION</div>
@@ -909,14 +1003,20 @@ function PublicLanding({ onAuthenticate }: { onAuthenticate: (mode: AuthMode) =>
     <section className="landing-bottom">
       <h2>From curiosity to intelligence.</h2>
       <p>One workspace. From raw data to trained models.</p>
-      <button className="landing-start" type="button" onClick={() => onAuthenticate('signup')}>Get started <Icon name="arrow" size={16}/></button>
+      <button className="landing-start" type="button" onClick={() => onAuthenticate('signin')}>Get started <Icon name="arrow" size={16}/></button>
     </section>
     <div className="landing-footer"><span>DATA · MODELS · DISCOVERY</span><span>AUTONOMOUS ML ENGINEER <i>·</i> 001</span></div>
+    </div>
+    {welcomeActive && <div className={`welcome-message-layer ${transitionState === 'FIGURE_EXITING' ? 'welcome-message-exiting' : ''}`}>
+      <TypewriterWelcome onComplete={onWelcomeComplete}/>
+    </div>}
+    {skipVisible && <button className="skip-intro" type="button" onClick={onSkipIntro}>Skip intro <Icon name="arrow" size={13}/></button>}
+    <AuthDialog active={authDialogVisible} initialMode={view ?? 'signin'} onAuthenticate={onAuthenticateRequest} onActivity={onActivity} onModeChange={onModeChange} onBackHome={onBackHome} transitionState={transitionState} onFormExited={onAuthFormExited}/>
   </main>
 }
 
 function App() {
-  const [page, setPage] = useState<Page>('Home')
+  const [page, setPage] = useState<Page>(readWorkspacePage)
   const [mobileNav, setMobileNav] = useState(false)
   const [datasets, setDatasets] = useState<Dataset[]>([])
   const [datasetsState, setDatasetsState] = useState<'loading' | 'ready' | 'error'>('loading')
@@ -928,7 +1028,155 @@ function App() {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [token, setToken] = useState<string | null>(readSessionToken)
   const [restoringSession, setRestoringSession] = useState(() => Boolean(readSessionToken()))
-  const [authMode, setAuthMode] = useState<AuthMode | null>(null)
+  const [routeRevision, setRouteRevision] = useState(0)
+  const authMode: AuthMode | null = routeRevision >= 0 && window.location.pathname === '/signup' ? 'signup' : window.location.pathname === '/login' ? 'signin' : null
+  const [agentActivity, setAgentActivity] = useState<'idle' | 'reading' | 'thinking' | 'error'>('idle')
+  const [experienceState, setExperienceState] = useState<ExperienceState>(() => readSessionToken() ? 'WORKSPACE_READY' : (window.location.pathname === '/login' || window.location.pathname === '/signup' ? 'AUTH_IDLE' : 'LANDING_IDLE'))
+  const [particleAvailable, setParticleAvailable] = useState(true)
+  const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  const activityTimer = useRef<number | null>(null)
+  const activityGeneration = useRef(0)
+  const activityState = useRef<'idle' | 'reading' | 'thinking' | 'error'>('idle')
+  const authRouteActive = useRef(Boolean(authMode))
+  const publicMounted = useRef(false)
+  const authenticationPromise = useRef<Promise<void> | null>(null)
+  const exitParts = useRef({ form: false, figure: false })
+  const transitionTimer = useRef<number | null>(null)
+  const experienceStateRef = useRef(experienceState)
+  experienceStateRef.current = experienceState
+  const navigatePublic = useCallback((mode: AuthMode | null, replace = false, entering = mode !== null) => {
+    const path = mode === 'signup' ? '/signup' : mode === 'signin' ? '/login' : '/'
+    if (window.location.pathname !== path) window.history[replace ? 'replaceState' : 'pushState']({ public: true }, '', path)
+    activityGeneration.current += 1
+    if (activityTimer.current) window.clearTimeout(activityTimer.current)
+    activityTimer.current = null
+    activityState.current = 'idle'
+    setAgentActivity('idle')
+    authRouteActive.current = mode !== null
+    setExperienceState(mode ? entering ? 'AUTH_ENTERING' : 'AUTH_IDLE' : 'LANDING_IDLE')
+    setRouteRevision((revision) => revision + 1)
+  }, [])
+
+  const navigateToWorkspace = useCallback((skipReveal = false) => {
+    if (!token || !user) return
+    if (window.location.pathname !== '/') window.history.replaceState({ workspace: true }, '', '/')
+    activityGeneration.current += 1
+    if (activityTimer.current) window.clearTimeout(activityTimer.current)
+    activityTimer.current = null
+    activityState.current = 'idle'
+    authRouteActive.current = false
+    setAgentActivity('idle')
+    setPage('Home')
+    saveWorkspacePage('Home')
+    setRouteRevision((revision) => revision + 1)
+    setExperienceState(skipReveal ? 'WORKSPACE_READY' : 'WORKSPACE_ENTERING')
+  }, [token, user])
+
+  const controlActivity = useCallback((next: 'reading' | 'thinking' | 'error' | 'idle') => {
+    if (next !== 'idle' && !authRouteActive.current) return
+    if (next === 'reading' && (activityState.current === 'thinking' || activityState.current === 'error')) return
+    const generation = ++activityGeneration.current
+    if (activityTimer.current) window.clearTimeout(activityTimer.current)
+    activityTimer.current = null
+    if (next === 'reading') {
+      activityState.current = 'reading'
+      setAgentActivity('reading')
+      setExperienceState('AUTH_READING')
+      activityTimer.current = window.setTimeout(() => { if (activityGeneration.current === generation) { activityState.current = 'idle'; setAgentActivity('idle'); setExperienceState('AUTH_IDLE') } }, 1350)
+    } else if (next === 'error') {
+      setExperienceState('AUTH_ERROR')
+      if (activityState.current === 'error') {
+        activityState.current = 'idle'; setAgentActivity('idle')
+        window.requestAnimationFrame(() => { if (activityGeneration.current === generation) { activityState.current = 'error'; setAgentActivity('error') } })
+      } else { activityState.current = 'error'; setAgentActivity('error') }
+      activityTimer.current = window.setTimeout(() => { if (activityGeneration.current === generation) { activityState.current = 'idle'; setAgentActivity('idle'); setExperienceState('AUTH_IDLE') } }, 1800)
+    } else {
+      activityState.current = next
+      setAgentActivity(next)
+      setExperienceState(next === 'thinking' ? 'AUTH_SUBMITTING' : authRouteActive.current ? 'AUTH_IDLE' : 'LANDING_IDLE')
+    }
+  }, [])
+
+  const noteAuthExitPart = useCallback((part: 'form' | 'figure') => {
+    if (experienceStateRef.current !== 'AUTH_EXITING') return
+    exitParts.current[part] = true
+    if (exitParts.current.form && exitParts.current.figure) setExperienceState('WELCOME_SPEAKING')
+  }, [])
+  const handleAuthFormExited = useCallback(() => noteAuthExitPart('form'), [noteAuthExitPart])
+  const handleFigureCentered = useCallback(() => noteAuthExitPart('figure'), [noteAuthExitPart])
+
+  const handleRendererUnavailable = useCallback(() => {
+    setParticleAvailable(false)
+    const state = experienceStateRef.current
+    if (state === 'AUTH_EXITING' || state === 'WELCOME_SPEAKING' || state === 'WELCOME_COMPLETE' || state === 'FIGURE_EXITING') navigateToWorkspace()
+  }, [navigateToWorkspace])
+
+  const handleWelcomeComplete = useCallback(() => {
+    setExperienceState((state) => state === 'WELCOME_SPEAKING' ? 'WELCOME_COMPLETE' : state)
+  }, [])
+
+  const skipIntro = useCallback(() => { navigateToWorkspace(true) }, [navigateToWorkspace])
+
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const update = () => setReducedMotion(query.matches)
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (user && token) { navigateToWorkspace(); return }
+      const mode = window.location.pathname === '/signup' ? 'signup' : window.location.pathname === '/login' ? 'signin' : null
+      activityGeneration.current += 1
+      if (activityTimer.current) window.clearTimeout(activityTimer.current)
+      activityTimer.current = null
+      activityState.current = 'idle'
+      authRouteActive.current = mode !== null
+      setRouteRevision((revision) => revision + 1)
+      setAgentActivity('idle')
+      setExperienceState(mode ? 'AUTH_IDLE' : 'LANDING_IDLE')
+    }
+    window.addEventListener('popstate', onPopState)
+    if (!publicMounted.current) { publicMounted.current = true; if (window.location.pathname !== '/' && !authMode) navigatePublic(null, true) }
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [routeRevision, navigatePublic, navigateToWorkspace, user, token])
+
+  useEffect(() => () => {
+    if (activityTimer.current) window.clearTimeout(activityTimer.current)
+    if (transitionTimer.current) window.clearTimeout(transitionTimer.current)
+  }, [])
+
+  useEffect(() => {
+    if (transitionTimer.current) window.clearTimeout(transitionTimer.current)
+    transitionTimer.current = null
+    if (experienceState === 'AUTH_SUCCESS') {
+      if (reducedMotion || !particleAvailable) navigateToWorkspace()
+      else setExperienceState('AUTH_EXITING')
+    } else if (experienceState === 'AUTH_ENTERING') {
+      const enterDuration = window.matchMedia('(max-width: 760px)').matches ? 800 : 1750
+      transitionTimer.current = window.setTimeout(() => {
+        if (experienceStateRef.current === 'AUTH_ENTERING') setExperienceState('AUTH_IDLE')
+      }, reducedMotion ? 40 : enterDuration)
+    } else if (experienceState === 'AUTH_EXITING') {
+      exitParts.current = { form: false, figure: false }
+      transitionTimer.current = window.setTimeout(() => {
+        if (experienceStateRef.current === 'AUTH_EXITING') setExperienceState('WELCOME_SPEAKING')
+      }, reducedMotion ? 80 : 1450)
+    } else if (experienceState === 'WELCOME_COMPLETE') {
+      transitionTimer.current = window.setTimeout(() => {
+        if (experienceStateRef.current === 'WELCOME_COMPLETE') setExperienceState('FIGURE_EXITING')
+      }, reducedMotion ? 40 : 600)
+    } else if (experienceState === 'WORKSPACE_ENTERING') {
+      transitionTimer.current = window.setTimeout(() => {
+        if (experienceStateRef.current === 'WORKSPACE_ENTERING') setExperienceState('WORKSPACE_READY')
+      }, reducedMotion ? 80 : 450)
+    }
+    return () => {
+      if (transitionTimer.current) window.clearTimeout(transitionTimer.current)
+      transitionTimer.current = null
+    }
+  }, [experienceState, reducedMotion, particleAvailable, navigateToWorkspace])
   const [allVersions, setAllVersions] = useState<PreprocessedDatasetRecord[]>([])
   const [profileOpen, setProfileOpen] = useState(false)
   const [unreadCount, setUnreadCount] = useState<number | null>(null)
@@ -939,7 +1187,13 @@ function App() {
     if (!storedToken) { setRestoringSession(false); return }
     let active = true
     getCurrentUser(storedToken).then((currentUser) => {
-      if (active) { setUser(currentUser); setPage('Home') }
+      if (active) {
+        setUser(currentUser)
+        if (window.location.pathname === '/login' || window.location.pathname === '/signup') {
+          window.history.replaceState({ workspace: true }, '', '/')
+          setRouteRevision((revision) => revision + 1)
+        }
+      }
     }).catch(() => {
       try { window.sessionStorage.removeItem('autonomous-ml-access-token') } catch { /* storage may be unavailable */ }
       if (active) setToken(null)
@@ -947,7 +1201,7 @@ function App() {
     return () => { active = false }
   }, [])
 
-  function navigate(next: Page) { setPage(next); setMobileNav(false); window.scrollTo({ top: 0, behavior: 'smooth' }) }
+  function navigate(next: Page) { setPage(next); saveWorkspacePage(next); setMobileNav(false); window.scrollTo({ top: 0, behavior: 'smooth' }) }
   function notify(message: string) { setToast(message); window.setTimeout(() => setToast(''), 2800) }
 
   useEffect(() => {
@@ -962,7 +1216,7 @@ function App() {
     }).catch((reason: unknown) => {
       if (!active) return
       if (reason instanceof ApiError && reason.status === 401) {
-        try { window.sessionStorage.removeItem('autonomous-ml-access-token') } catch { /* storage may be unavailable */ }
+        navigatePublic(null, true)
         setToken(null)
         setUser(null)
         setDatasets([])
@@ -973,20 +1227,33 @@ function App() {
       setDatasetsState('error')
     })
     return () => { active = false }
-  }, [token, user, reloadDatasets])
+  }, [token, user, reloadDatasets, navigatePublic])
 
   async function authenticate(mode: 'signin' | 'signup', username: string, email: string, password: string) {
-    if (mode === 'signup') await registerUser(username, email, password)
-    const session = await loginUser(email, password)
-    const currentUser = await getCurrentUser(session.access_token)
-    setDatasets([])
-    setDatasetsError(null)
-    setDatasetsState('loading')
-    try { window.sessionStorage.setItem('autonomous-ml-access-token', session.access_token) } catch { /* storage may be unavailable; memory session remains usable */ }
-    setToken(session.access_token)
-    setUser(currentUser)
-    setAuthMode(null)
-    setPage('Home')
+    if (authenticationPromise.current) return authenticationPromise.current
+    const request = (async () => {
+      if (mode === 'signup') await registerUser(username, email, password)
+      const session = await loginUser(email, password)
+      const currentUser = await getCurrentUser(session.access_token)
+      try { window.sessionStorage.setItem('autonomous-ml-access-token', session.access_token) } catch { /* memory session remains available in this tab */ }
+      setDatasets([])
+      setDatasetsError(null)
+      setDatasetsState('loading')
+      setToken(session.access_token)
+      setUser(currentUser)
+      setPage('Home')
+      saveWorkspacePage('Home')
+      activityGeneration.current += 1
+      if (activityTimer.current) window.clearTimeout(activityTimer.current)
+      activityTimer.current = null
+      setExperienceState('AUTH_SUCCESS')
+    })()
+    authenticationPromise.current = request
+    try {
+      await request
+    } finally {
+      if (authenticationPromise.current === request) authenticationPromise.current = null
+    }
   }
 
   function expireSessionOnUnauthorized(reason: unknown) {
@@ -1006,8 +1273,9 @@ function App() {
     setPreviewDataset(null)
     setDeleteDataset(null)
     setProfileOpen(false)
-    setAuthMode(null)
+    navigatePublic(null, true)
     setPage('Home')
+    saveWorkspacePage('Home')
   }
 
   async function loadDatasetRows(dataset: Dataset): Promise<Dataset> {
@@ -1074,11 +1342,25 @@ function App() {
     }
   }
 
+  const publicExperience = <PublicLanding
+    view={authMode}
+    onAuthenticate={(mode) => { controlActivity('idle'); navigatePublic(mode) }}
+    activity={agentActivity}
+    onActivity={controlActivity}
+    onModeChange={(mode) => navigatePublic(mode, false, false)}
+    onBackHome={() => navigatePublic(null)}
+    onAuthenticateRequest={authenticate}
+    transitionState={experienceState}
+    onAuthFormExited={handleAuthFormExited}
+    onFigureCentered={handleFigureCentered}
+    onWelcomeComplete={handleWelcomeComplete}
+    onWelcomeFadeComplete={navigateToWorkspace}
+    onSkipIntro={skipIntro}
+    onRendererUnavailable={handleRendererUnavailable}
+  />
   if (restoringSession) return <main className="session-restore" role="status"><BrandLogo variant="white" size="sidebar" label=""/><span>Returning to your workspace…</span></main>
-  if (!user || !token) return authMode
-    ? <AuthDialog key={authMode} initialMode={authMode} onAuthenticate={authenticate}/>
-    : <PublicLanding onAuthenticate={setAuthMode}/>
-  return <div className="app-shell">
+  if (!user || !token) return <>{null}{publicExperience}</>
+  const workspace = <div className="app-shell">
     {mobileNav && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileNav(false)}/>}
     <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
       <button className="brand brand-button" onClick={() => navigate('Home')}><BrandLogo variant="white" size="sidebar" label="Go to Autonomous ML home"/><span className="brand-name">Autonomous ML</span><span className="brand-version">ENGINEER</span></button>
@@ -1102,6 +1384,13 @@ function App() {
     {deleteDataset && <DeleteDialog dataset={deleteDataset} onCancel={() => setDeleteDataset(null)} onConfirm={() => void confirmDatasetDelete()}/>}
     {toast && <div className="toast-message" role="status">{toast}</div>}
   </div>
+  if (experienceState === 'WORKSPACE_READY') return workspace
+  return <>
+    <div className={`workspace-stage ${experienceState === 'WORKSPACE_ENTERING' ? 'workspace-stage-entering' : 'workspace-stage-hidden'}`} aria-hidden="true" inert>
+      {workspace}
+    </div>
+    {publicExperience}
+  </>
 }
 
 export default App

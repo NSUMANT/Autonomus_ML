@@ -5,7 +5,7 @@
   position: relative;
   isolation: isolate;
   width: 100%;
-  padding: 0;
+  padding: 0 0 20px;
   color: #b5b5b5;
   font-family: Inter, Arial, sans-serif;
 }
@@ -41,7 +41,7 @@
 .tree-nav-accent {
   z-index: 1;
   top: 0;
-  left: 10px;
+  left: 10.5px;
   width: 2px;
   height: 44px;
   border-radius: 1px;

@@ -5,8 +5,8 @@
 cp backend/.env.example backend/.env
 # Then edit backend/.env and set a private JWT_SECRET_KEY (32+ chars) and POSTGRES_PASSWORD
 
-# Build and start everything in the background
-docker compose --env-file backend/.env up --build -d
+# Build and start everything in the background and delete old images
+docker compose --env-file backend/.env up --build -d && docker image prune -f
 
 # Open the apps
 #   Web client: http://localhost:5173
