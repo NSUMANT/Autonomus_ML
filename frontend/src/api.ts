@@ -179,13 +179,14 @@ const REQUEST_TIMEOUT_MS = 30_000
  * Central API base URL.
  *
  * 1. `VITE_API_BASE_URL` wins when set (absolute URL such as
- *    `http://localhost:8000`, or a reverse-proxy prefix such as `/api`).
+ *    `http://localhost:8000` locally or the public HTTPS FastAPI URL on Vercel,
+ *    or a reverse-proxy prefix such as `/api`).
  * 2. Otherwise the browser uses the same-origin `/api` prefix. In development
  *    and in Docker the Vite dev server proxies `/api` to FastAPI (see
  *    `vite.config.ts`), so requests never depend on a container's localhost.
  *
- * Production builds should either set `VITE_API_BASE_URL` or serve `/api`
- * through a reverse proxy in front of FastAPI.
+ * Vercel production builds must set `VITE_API_BASE_URL`, because Vercel serves
+ * this app as static files and does not use the Vite development proxy.
  */
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '') || '/api'
 

@@ -2,7 +2,8 @@ services:
   web:
     build: ./frontend
     ports:
-    - 5173:5173
+    # Host-only access; the frontend remains reachable at localhost:5173.
+    - "127.0.0.1:5173:5173"
     environment:
       # Browser requests stay same-origin and are proxied to the API service.
       VITE_API_BASE_URL: /api
@@ -30,12 +31,12 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://autonomous_ml:${POSTGRES_PASSWORD:-change-this-password}@db:5432/autonomous_ml
       UPLOAD_DIR: /data/uploads
-      CORS_ORIGINS_RAW: http://localhost:5173,http://127.0.0.1:5173
       # In Compose the API reaches the tracking service by its DNS name.
       MLFLOW_TRACKING_URI: http://mlflow:5000
       MLFLOW_EXPERIMENT_PREFIX: ${MLFLOW_EXPERIMENT_PREFIX:-autonomous-ml}
     ports:
-    - 8000:8000
+    # Host cloudflared can reach localhost:8000; other host interfaces cannot.
+    - "127.0.0.1:8000:8000"
     volumes:
     - dataset_files:/data/uploads
     depends_on:
@@ -78,7 +79,8 @@ services:
       dockerfile: mlflow.Dockerfile
     restart: unless-stopped
     ports:
-      - "5001:5000"
+      # Keep the MLflow UI/API off LAN/public interfaces.
+      - "127.0.0.1:5001:5000"
     environment:
       MLFLOW_BACKEND_STORE_URI: postgresql+psycopg://${POSTGRES_USER:-autonomous_ml}:${POSTGRES_PASSWORD:-change-this-password}@db:5432/mlflow_tracking
       MLFLOW_ARTIFACT_ROOT: /mlflow/artifacts

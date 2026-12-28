@@ -4,12 +4,11 @@ import react from '@vitejs/plugin-react'
 const API_PROXY_PREFIX = '/api'
 
 export default defineConfig(({ mode }) => {
-  // loadEnv also includes VITE_* variables supplied by the process
-  // environment, which is how Docker Compose configures the proxy target.
+  // This proxy is for the local Vite dev/preview server only. Vercel serves
+  // static files, so production builds call the absolute VITE_API_BASE_URL.
   const env = loadEnv(mode, '.', 'VITE_')
-  // Inside Docker the web container reaches FastAPI by its Compose service
-  // name. On the host, localhost is correct because the backend port is
-  // published. The browser only ever talks to this dev/preview server.
+  // Inside Compose, api:8000 is reachable on the private Compose network. On
+  // the host, localhost is correct because port 8000 is bound to loopback.
   const proxyTarget = (env.VITE_API_PROXY_TARGET || 'http://localhost:8000').replace(/\/+$/, '')
   const proxy = {
     [API_PROXY_PREFIX]: {

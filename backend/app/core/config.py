@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -25,6 +26,24 @@ class Settings(BaseSettings):
         if len(value) < 32:
             raise ValueError("JWT_SECRET_KEY must contain at least 32 characters")
         return value
+
+    @field_validator("cors_origins_raw")
+    @classmethod
+    def validate_cors_origins_raw(cls, value: str) -> str:
+        origins = [origin.strip() for origin in value.split(",") if origin.strip()]
+        if not origins:
+            raise ValueError("CORS_ORIGINS_RAW must contain at least one exact frontend origin")
+        normalized: list[str] = []
+        for origin in origins:
+            parsed = urlsplit(origin)
+            if ("*" in origin or parsed.scheme not in {"http", "https"} or not parsed.hostname
+                    or parsed.username or parsed.password or parsed.path not in {"", "/"}
+                    or parsed.query or parsed.fragment):
+                raise ValueError(
+                    "CORS_ORIGINS_RAW must contain exact http(s) origins without paths, credentials, or wildcards"
+                )
+            normalized.append(f"{parsed.scheme}://{parsed.netloc}")
+        return ",".join(dict.fromkeys(normalized))
 
     @property
     def cors_origins(self) -> list[str]:
