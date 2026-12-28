@@ -458,6 +458,52 @@ def test_svm_classification_and_regression_train_save_and_predict(client: TestCl
         assert missing.status_code == 422
 
 
+def test_prediction_schema_and_prediction_can_target_an_exact_saved_version(client: TestClient, register_and_login):
+    token, _ = register_and_login("versioned-predict", "versioned-predict@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    dataset_id = _upload(client, token, "versioned.csv")
+    first_job = _create_job(client, token, dataset_id, algorithms=["Logistic Regression"])
+    assert first_job.status_code == 201, first_job.text
+    first_detail = client.get(f"/training/jobs/{first_job.json()['id']}", headers=headers).json()
+    assert first_detail["status"] == "completed", first_detail
+    first_save = client.post("/models", headers=headers, json={
+        "experiment_id": first_detail["experiments"][0]["id"], "name": "Versioned model",
+    })
+    assert first_save.status_code == 201, first_save.text
+    model_id = first_save.json()["id"]
+    v1_id = first_save.json()["versions"][0]["id"]
+
+    retraining = client.post(f"/training/models/{model_id}/retrain", headers=headers,
+                             json={"algorithms": ["Logistic Regression"]})
+    assert retraining.status_code == 201, retraining.text
+    retrain_detail = client.get(f"/training/jobs/{retraining.json()['id']}", headers=headers).json()
+    assert retrain_detail["status"] == "completed", retrain_detail
+    second_save = client.post("/models", headers=headers, json={
+        "experiment_id": retrain_detail["experiments"][0]["id"],
+        "name": "Versioned model", "model_id": model_id,
+    })
+    assert second_save.status_code == 201, second_save.text
+    versions = second_save.json()["versions"]
+    assert [item["version_number"] for item in versions] == [2, 1]
+    v2_id = versions[0]["id"]
+
+    latest_schema = client.get(f"/models/{model_id}/prediction-schema", headers=headers)
+    old_schema = client.get(f"/models/{model_id}/prediction-schema?version_id={v1_id}", headers=headers)
+    assert latest_schema.status_code == 200 and latest_schema.json()["version_id"] == v2_id
+    assert latest_schema.json()["version"] == 2
+    assert old_schema.status_code == 200 and old_schema.json()["version_id"] == v1_id
+    assert old_schema.json()["version"] == 1
+    row = {feature["name"]: (12 if feature["type"] == "number" else feature["categories"][0])
+           for feature in old_schema.json()["features"]}
+    prediction = client.post(f"/models/{model_id}/predict", headers=headers,
+                             json={"rows": [row], "version_id": v1_id})
+    assert prediction.status_code == 200, prediction.text
+    assert prediction.json()["version"] == 1
+    assert prediction.json()["version_id"] == v1_id
+    assert client.get(f"/models/{model_id}/prediction-schema?version_id=00000000-0000-0000-0000-000000000000",
+                      headers=headers).status_code == 404
+
+
 def test_candidate_failure_does_not_stop_later_candidates(client: TestClient, register_and_login, monkeypatch):
     from app.api import training as training_api
 

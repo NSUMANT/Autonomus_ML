@@ -58,6 +58,29 @@ def test_save_preprocessed_version_creates_new_version_and_preserves_original(cl
     # duplicate row should be removed after fill+trim
     assert len(df) <= 3
 
+    first_page = client.get(
+        f"/datasets/{ds['id']}/preview?version_id={body['id']}&offset=0&limit=1",
+        headers=headers,
+    )
+    assert first_page.status_code == 200, first_page.text
+    assert first_page.json()['filename'] == body['name']
+    assert first_page.json()['total_rows'] == body['row_count']
+    assert len(first_page.json()['rows']) == 1
+    assert first_page.json()['has_more'] is True
+    second_page = client.get(
+        f"/datasets/{ds['id']}/preview?version_id={body['id']}&offset=1&limit=1",
+        headers=headers,
+    )
+    assert second_page.status_code == 200, second_page.text
+    assert len(second_page.json()['rows']) == 1
+
+    other = _auth(client, 'not-owner', 'not-owner@example.com')
+    denied = client.get(
+        f"/datasets/{ds['id']}/preview?version_id={body['id']}",
+        headers=other,
+    )
+    assert denied.status_code == 404
+
 
 def test_list_versions_and_multiple_versions_increment(client: TestClient):
     headers = _auth(client, 'bob', 'bob@example.com')

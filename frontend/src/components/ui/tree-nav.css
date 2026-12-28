@@ -98,6 +98,7 @@
   white-space: nowrap;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+  transition: background-color 180ms ease-out, color 180ms ease-out;
 }
 
 .tree-nav-button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -105,7 +106,16 @@
 .tree-nav-button.is-active { color: #fff; font-weight: 600; }
 .tree-nav-button:focus-visible { position: relative; z-index: 3; outline: 2px solid #b5b5b5; outline-offset: -2px; }
 
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .tree-nav-button:not(.is-active):hover { background-color: #242424; color: #f5f4f0; }
+}
+
 @media (hover: none) {
   .tree-nav-button:hover { color: #b5b5b5; }
   .tree-nav-button.is-active:hover { color: #fff; }
+  .tree-nav-button:not(.is-active):active { background-color: #242424; color: #f5f4f0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tree-nav-button { transition-duration: .01ms; }
 }

@@ -88,7 +88,7 @@ class DatasetRead(BaseModel):
     file_size: int
     row_count: int
     column_count: int
-    columns: list[dict[str, str]]
+    columns: list[dict[str, Any]]
     active_preprocessed_version_id: UUID | None = None
     created_at: datetime
 
@@ -159,6 +159,8 @@ class DatasetColumn(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     name: str
     data_type: str
+    missing_count: int | None = None
+    unique_count: int | None = None
 
 
 class QualityIssues(BaseModel):
@@ -652,10 +654,33 @@ class RetrainingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     algorithms: list[str] = Field(min_length=1)
+    dataset_id: UUID | None = None
+    preprocessing_mode: Literal["reuse_saved", "configure"] | None = None
     test_size: float | None = Field(default=None, ge=0.1, le=0.5)
     random_state: int | None = Field(default=None, ge=0)
     preprocessing_enabled: bool | None = None
     preprocessing_config: dict[str, Any] | None = None
+
+
+class RetrainingCompatibilityRead(BaseModel):
+    model_id: UUID
+    source_version_id: UUID
+    algorithm: str
+    problem_type: str
+    target_column: str
+    dataset_id: UUID
+    dataset_version_id: UUID | None = None
+    dataset_name: str
+    row_count: int
+    column_count: int
+    status: Literal["compatible", "compatible_with_changes", "incompatible"]
+    required_features: list[str] = Field(default_factory=list)
+    missing_features: list[str] = Field(default_factory=list)
+    additional_features: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    preprocessing_config: dict[str, Any] = Field(default_factory=dict)
+    preprocessing_enabled: bool = False
 
 
 class TrainingExperimentRead(BaseModel):

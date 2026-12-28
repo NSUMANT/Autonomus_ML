@@ -1,22 +1,31 @@
 package com.autonomousml.engine.auth
 
-import androidx.compose.foundation.BorderStroke
+import android.animation.ValueAnimator
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -32,10 +41,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
@@ -63,8 +74,20 @@ import com.autonomousml.engine.ui.theme.Palette
 import com.autonomousml.engine.notifications.TrainingNotifications
 import com.autonomousml.engine.ui.components.*
 
-private enum class WorkspaceTab(val title: String, val glyph: String) {
-    Home("HOME", "⌂"), Models("MODELS", "▣"), Training("TRAINING", "◷"), Notifications("ALERTS", "○")
+private enum class WorkspaceTab(val title: String, val glyph: String, val icon: EditorialIconKind) {
+    Home("HOME", "⌂", EditorialIconKind.Home),
+    Models("MODELS", "▣", EditorialIconKind.Layers),
+    Training("TRAINING", "◷", EditorialIconKind.Activity),
+    Notifications("ALERTS", "○", EditorialIconKind.Bell),
+}
+
+internal enum class RunFilter { All, Active, Completed, Failed }
+
+internal fun filterRuns(jobs: List<MonitoringJobDto>, filter: RunFilter): List<MonitoringJobDto> = when (filter) {
+    RunFilter.All -> jobs
+    RunFilter.Active -> jobs.filter { isActiveTrainingStatus(it.status) }
+    RunFilter.Completed -> jobs.filter { it.status.trim().lowercase() in setOf("completed", "partially_completed") }
+    RunFilter.Failed -> jobs.filter { it.status.trim().lowercase() == "failed" }
 }
 
 @Composable
@@ -73,6 +96,8 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
                     monitoringViewModel: MonitoringViewModel = viewModel()) {
     var tab by rememberSaveable { mutableStateOf(if (initialJobId != null) WorkspaceTab.Training else WorkspaceTab.Home) }
     var showAccount by rememberSaveable { mutableStateOf(false) }
+    var showConnectionDetails by rememberSaveable { mutableStateOf(false) }
+    var runFilterName by rememberSaveable { mutableStateOf(RunFilter.All.name) }
     val state by monitoringViewModel.state.collectAsStateWithLifecycle()
     val connection by BackendConnectionManager.state.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -123,26 +148,43 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
         contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
         bottomBar = {
             MinimalBottomNavigation(
-                items = WorkspaceTab.entries.map { EditorialNavigationItem(it.name, it.title, it.glyph) },
+                items = WorkspaceTab.entries.map {
+                    EditorialNavigationItem(
+                        it.name,
+                        it.title,
+                        it.glyph,
+                        icon = it.icon,
+                        badgeCount = if (it == WorkspaceTab.Notifications) state.unreadCount else 0,
+                    )
+                },
                 selectedKey = tab.name,
-                onSelect = { key -> tab = WorkspaceTab.valueOf(key) },
+                onSelect = { key ->
+                    val destination = WorkspaceTab.valueOf(key)
+                    if (destination == WorkspaceTab.Training) {
+                        runFilterName = RunFilter.All.name
+                        monitoringViewModel.focusJob(null)
+                    }
+                    tab = destination
+                },
+                highlightKey = WorkspaceTab.Models.name,
             )
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .padding(horizontal = 22.dp, vertical = 10.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Image(painterResource(R.drawable.brand_orbit_black), contentDescription = "AutonomousML orbital logo", modifier = Modifier.size(24.dp))
-                    TechnicalLabel("AUTONOMOUSML", color = Palette.Ink)
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Image(painterResource(R.drawable.brand_orbit_black), contentDescription = "AutonomousML orbital logo", modifier = Modifier.size(23.dp))
+                    Text("AUTONOMOUSML", style = MaterialTheme.typography.labelSmall.copy(color = Palette.Ink, fontSize = 10.sp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    when (connection.status) {
-                        BackendConnectionStatus.Connected -> TechnicalLabel("● CONNECTED", color = Palette.Success)
-                        BackendConnectionStatus.Disconnected -> TechnicalLabel("○ OFFLINE", color = Palette.Error)
-                        BackendConnectionStatus.Checking -> TechnicalLabel("○ CHECKING", color = Palette.SecondaryInk)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    ConnectionStatusButton(connection.status, onClick = { showConnectionDetails = true })
+                    IconButton(
+                        onClick = { showAccount = true },
+                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = "Account" },
+                    ) {
+                        EditorialIcon(EditorialIconKind.Account, Modifier.size(21.dp), Palette.Ink)
                     }
-                    TextButton(onClick = { showAccount = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("ACCOUNT", style = MaterialTheme.typography.labelSmall) }
                 }
             }
             if (connection.status == BackendConnectionStatus.Disconnected) {
@@ -156,11 +198,26 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
             Column(Modifier.weight(1f).fillMaxWidth()) {
                 tabStateHolder.SaveableStateProvider(tab.name) {
                     when (tab) {
-                        WorkspaceTab.Home -> HomePage(user, state, refresh = { monitoringViewModel.refresh(accessToken) },
-                            showModels = { tab = WorkspaceTab.Models }, showTraining = { tab = WorkspaceTab.Training })
+                        WorkspaceTab.Home -> HomePage(
+                            state = state,
+                            connection = connection,
+                            refresh = { monitoringViewModel.refresh(accessToken) },
+                            showModels = { tab = WorkspaceTab.Models },
+                            showTraining = { filter ->
+                                monitoringViewModel.focusJob(null)
+                                runFilterName = filter.name
+                                tab = WorkspaceTab.Training
+                            },
+                            openRun = { jobId ->
+                                runFilterName = RunFilter.All.name
+                                monitoringViewModel.focusJob(jobId)
+                                tab = WorkspaceTab.Training
+                            },
+                        )
                         WorkspaceTab.Models -> ModelsPage(state, accessToken, monitoringViewModel) { tab = WorkspaceTab.Training }
-                        WorkspaceTab.Training -> TrainingPage(state, accessToken, monitoringViewModel)
+                        WorkspaceTab.Training -> TrainingPage(state, accessToken, monitoringViewModel, RunFilter.valueOf(runFilterName))
                         WorkspaceTab.Notifications -> NotificationsPage(state, accessToken, monitoringViewModel) { event ->
+                            runFilterName = RunFilter.All.name
                             monitoringViewModel.focusJob(event.entityId); tab = WorkspaceTab.Training
                         }
                     }
@@ -177,61 +234,318 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
         },
         confirmButton = { TextButton(onClick = { showAccount = false; onSignOut() }) { Text("Sign out") } },
         dismissButton = { TextButton(onClick = { showAccount = false }) { Text("Close") } })
+    if (showConnectionDetails) AlertDialog(
+        onDismissRequest = { showConnectionDetails = false },
+        title = { Text("Backend connection") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ConnectionDetail("STATUS", connection.status.name)
+                ConnectionDetail("METHOD", if (connection.mode == BackendConnectionMode.Usb) "USB / emulator bridge" else "Hosted backend")
+                ConnectionDetail(
+                    "AVAILABILITY",
+                    when (connection.status) {
+                        BackendConnectionStatus.Connected -> "Verified and ready"
+                        BackendConnectionStatus.Checking -> "Checking readiness"
+                        BackendConnectionStatus.Disconnected -> "Unavailable"
+                    },
+                )
+                connection.lastSuccessfulConnection?.let { ConnectionDetail("LAST SUCCESS", formatLocalTimestamp(it)) }
+                connection.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (connection.status == BackendConnectionStatus.Disconnected) Palette.Error else Palette.SecondaryInk) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = connection.status != BackendConnectionStatus.Checking,
+                onClick = { settingsScope.launch { BackendConnectionManager.checkConnection() } },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text(if (connection.status == BackendConnectionStatus.Checking) "CHECKING…" else "RETRY CONNECTION", style = MaterialTheme.typography.labelSmall) }
+        },
+        dismissButton = { TextButton(onClick = { showConnectionDetails = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("CLOSE", style = MaterialTheme.typography.labelSmall) } },
+    )
 }
 
-@Composable private fun HomePage(user: UserDto, state: MonitoringUiState, refresh: () -> Unit, showModels: () -> Unit, showTraining: () -> Unit) {
-    val active = state.jobs.firstOrNull { isActiveTrainingStatus(it.status) }
-    val title = when {
-        state.apiConnected == false -> "Let's\nreconnect."
-        active != null -> "Learning in\nprogress."
-        state.models.isEmpty() && !state.isLoading -> "Your workspace\nawaits."
-        else -> "Your models\nare ready."
+@Composable
+private fun ConnectionStatusButton(status: BackendConnectionStatus, onClick: () -> Unit) {
+    val targetColor = when (status) {
+        BackendConnectionStatus.Connected -> Palette.Success
+        BackendConnectionStatus.Checking -> Palette.SecondaryInk
+        BackendConnectionStatus.Disconnected -> Palette.Error
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Spacer(Modifier.height(8.dp))
-        Text(title, style = MaterialTheme.typography.displayMedium)
-        Text("A clear view of your model workspace, ${user.username}.", style = MaterialTheme.typography.bodyMedium, color = Palette.SecondaryInk)
-        AutonomousMlLogo(Modifier.fillMaxWidth().height(164.dp))
-        TechnicalLabel("MODEL SYSTEMS  /  01")
+    val color by animateColorAsState(
+        targetValue = targetColor,
+        animationSpec = tween(150, easing = FastOutSlowInEasing),
+        label = "backend-status-color",
+    )
+    val label = when (status) {
+        BackendConnectionStatus.Connected -> "ONLINE"
+        BackendConnectionStatus.Checking -> "CHECKING"
+        BackendConnectionStatus.Disconnected -> "OFFLINE"
+    }
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Backend connection: ${status.name}. Open connection details." },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Box(Modifier.size(6.dp).background(color, CircleShape))
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = color, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun ConnectionDetail(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.SpaceBetween) {
+        TechnicalLabel(label, color = Palette.SecondaryInk)
+        Spacer(Modifier.width(14.dp))
+        Text(value, style = MaterialTheme.typography.bodySmall, color = Palette.Ink, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+    }
+}
+
+@Composable
+private fun HomePage(
+    state: MonitoringUiState,
+    connection: BackendConnectionState,
+    refresh: () -> Unit,
+    showModels: () -> Unit,
+    showTraining: (RunFilter) -> Unit,
+    openRun: (String) -> Unit,
+) {
+    val jobsAvailable = state.loaded && state.partialErrors.none { it.startsWith("Jobs:") }
+    val modelsAvailable = state.loaded && state.partialErrors.none { it.startsWith("Models:") }
+    val active = state.jobs.firstOrNull { isActiveTrainingStatus(it.status) }.takeIf { jobsAvailable }
+    val connectionMessage = when {
+        connection.status == BackendConnectionStatus.Disconnected || state.apiConnected == false -> "Backend connection unavailable."
+        active != null -> "Model training in progress."
+        state.isLoading -> "Loading workspace activity."
+        connection.status == BackendConnectionStatus.Connected && state.loaded -> "Ready for your next experiment."
+        else -> "Workspace details will appear when the backend is available."
+    }
+    var entered by rememberSaveable { mutableStateOf(false) }
+    val entryProgress by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(230, easing = FastOutSlowInEasing),
+        label = "home-entry",
+    )
+    LaunchedEffect(Unit) { entered = true }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val rotation = remember { Animatable(0f) }
+    LaunchedEffect(lifecycleOwner, active != null) {
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            rotation.snapTo(0f)
+            return@LaunchedEffect
+        }
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                rotation.animateTo(
+                    targetValue = 360f,
+                    animationSpec = tween(
+                        durationMillis = if (active != null) 62_000 else 88_000,
+                        easing = LinearEasing,
+                    ),
+                )
+                rotation.snapTo(0f)
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().graphicsLayer {
+            alpha = entryProgress
+            translationY = (1f - entryProgress) * 7.dp.toPx()
+        }.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
+        Spacer(Modifier.height(1.dp))
+        TechnicalLabel("MODEL SYSTEMS  /  01", color = Palette.Ink)
+        Text("Your workspace.", style = MaterialTheme.typography.headlineLarge)
+        Text(connectionMessage, style = MaterialTheme.typography.bodySmall, color = Palette.SecondaryInk)
+
+        Box(Modifier.fillMaxWidth().height(124.dp), contentAlignment = Alignment.Center) {
+            AutonomousMlLogo(Modifier.size(124.dp).clip(CircleShape).graphicsLayer { rotationZ = rotation.value })
+        }
+
         ErrorPanel(state, refresh)
+        if (state.partialErrors.isNotEmpty() && state.error == null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Some workspace data could not be loaded.", style = MaterialTheme.typography.bodySmall, color = Palette.Error, modifier = Modifier.weight(1f))
+                TextButton(onClick = refresh, modifier = Modifier.heightIn(min = 48.dp)) { Text("RETRY", style = MaterialTheme.typography.labelSmall) }
+            }
+        }
         EditorialDivider()
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            StatCard("SAVED MODELS", if (state.loaded) state.models.size.toString() else "—", Modifier.weight(1f))
-            StatCard("ACTIVE TRAINING", if (state.loaded) state.activeJobCount.toString() else "—", Modifier.weight(1f))
+        Text("Workspace overview", style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatTile(
+                label = "SAVED MODELS",
+                value = if (modelsAvailable) state.models.size.toString() else "—",
+                icon = EditorialIconKind.Layers,
+                onClick = showModels,
+                modifier = Modifier.weight(1f),
+            )
+            StatTile(
+                label = "ACTIVE TRAINING",
+                value = if (jobsAvailable) state.activeJobCount.toString() else "—",
+                icon = EditorialIconKind.Activity,
+                onClick = { showTraining(RunFilter.Active) },
+                modifier = Modifier.weight(1f),
+            )
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            StatCard("COMPLETED RUNS", if (state.loaded) state.completedJobCount.toString() else "—", Modifier.weight(1f))
-            StatCard("FAILED RUNS", if (state.loaded) state.failedJobCount.toString() else "—", Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatTile(
+                label = "COMPLETED RUNS",
+                value = if (jobsAvailable) state.completedJobCount.toString() else "—",
+                icon = EditorialIconKind.CheckCircle,
+                onClick = { showTraining(RunFilter.Completed) },
+                modifier = Modifier.weight(1f),
+            )
+            StatTile(
+                label = "FAILED RUNS",
+                value = if (jobsAvailable) state.failedJobCount.toString() else "—",
+                icon = EditorialIconKind.AlertCircle,
+                onClick = { showTraining(RunFilter.Failed) },
+                modifier = Modifier.weight(1f),
+            )
         }
+
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Recent Activity", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = { showTraining(RunFilter.All) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("VIEW ALL", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        val recent = if (jobsAvailable) state.jobs.take(3) else emptyList()
+        if (recent.isEmpty()) {
+            when {
+                state.isLoading -> Text("Loading training runs…", style = MaterialTheme.typography.bodySmall, color = Palette.SecondaryInk, modifier = Modifier.padding(vertical = 10.dp))
+                !jobsAvailable && state.partialErrors.any { it.startsWith("Jobs:") } -> EditorialEmptyState("Activity unavailable.", "Training runs could not be loaded. Retry to check the backend again.")
+                (state.error != null && !state.loaded) || state.partialErrors.any { it.startsWith("Jobs:") } -> EditorialEmptyState("Activity unavailable.", "Training runs will appear when the backend connection is restored.")
+                else -> EditorialEmptyState("No recent activity.", "Training updates from the shared workspace will appear here.")
+            }
+        } else {
+            recent.forEach { job ->
+                val modelName = job.sourceModelId?.let { id -> state.models.firstOrNull { it.id == id }?.let { readableModelName(it.name) } }
+                RecentRunRow(
+                    title = modelName ?: job.currentAlgorithm ?: job.algorithms.joinToString().ifBlank { "Training pipeline" },
+                    status = job.status,
+                    createdAt = job.createdAt,
+                    onClick = { openRun(job.id) },
+                )
+            }
+        }
+
         if (active != null) {
             EditorialDivider()
-            TechnicalLabel("LIVE TRAINING", color = Palette.Warning)
-            Text(active.currentAlgorithm ?: active.algorithms.joinToString().ifBlank { "Training pipeline" }, style = MaterialTheme.typography.titleLarge)
-            Text("${displayJobStatus(active.status)} · ${active.progressPercentage.takeIf { it in 1..100 }?.let { "$it%" } ?: "PROGRESS UNAVAILABLE"}", style = MaterialTheme.typography.labelSmall)
-            if (active.progressPercentage in 1..100) LinearProgressIndicator(progress = { active.progressPercentage / 100f }, modifier = Modifier.fillMaxWidth(), color = Palette.Ink, trackColor = Palette.Border)
-            else LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Palette.Ink, trackColor = Palette.Border)
-            SecondaryActionButton("View training", showTraining, Modifier.fillMaxWidth())
-        }
-        EditorialDivider()
-        TechnicalLabel("LATEST ACTIVITY")
-        val recent = state.jobs.take(3)
-        if (recent.isEmpty() && !state.isLoading) EditorialEmptyState("No recent activity.", "Training updates from the shared workspace will appear here.")
-        recent.forEach { job ->
-            Column(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(job.currentAlgorithm ?: job.algorithms.joinToString().ifBlank { "Training pipeline" }, style = MaterialTheme.typography.titleMedium)
-                Text("${displayJobStatus(job.status).uppercase()} · ${formatLocalTimestamp(job.createdAt)}", style = MaterialTheme.typography.labelSmall, color = Palette.SecondaryInk)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TechnicalLabel("LIVE TRAINING", color = Palette.Warning, modifier = Modifier.weight(1f))
+                TextButton(onClick = { showTraining(RunFilter.Active) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("OPEN RUN", style = MaterialTheme.typography.labelSmall)
+                }
             }
-            EditorialDivider()
+            Text(active.currentAlgorithm ?: active.algorithms.joinToString().ifBlank { "Training pipeline" }, style = MaterialTheme.typography.titleMedium)
+            Text(
+                "${displayJobStatus(active.status)} · ${active.progressPercentage.takeIf { it in 1..100 }?.let { "$it%" } ?: "Progress unavailable"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = Palette.SecondaryInk,
+            )
+            if (active.progressPercentage in 1..100) {
+                LinearProgressIndicator(progress = { active.progressPercentage / 100f }, modifier = Modifier.fillMaxWidth().height(2.dp), color = Palette.Ink, trackColor = Palette.Border)
+            }
         }
-        PrimaryActionButton("Explore models", showModels, Modifier.fillMaxWidth())
-        Spacer(Modifier.height(12.dp))
+
+        PrimaryActionButton(
+            "Explore models",
+            onClick = showModels,
+            modifier = Modifier.fillMaxWidth(),
+            pressFeedback = true,
+            endIcon = true,
+        )
+        Spacer(Modifier.height(3.dp))
     }
+}
+
+@Composable
+private fun StatTile(
+    label: String,
+    value: String,
+    icon: EditorialIconKind,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    EditorialInteractiveSurface(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 112.dp),
+        contentDescription = "$label, $value",
+        pressedBackground = Palette.Ink.copy(alpha = 0.035f),
+        content = {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    EditorialIcon(icon, Modifier.size(17.dp), Palette.SecondaryInk)
+                    Spacer(Modifier.weight(1f))
+                    EditorialIcon(EditorialIconKind.ChevronRight, Modifier.size(16.dp), Palette.Decorative)
+                }
+                Text(value, style = MaterialTheme.typography.displaySmall.copy(fontSize = 32.sp, lineHeight = 36.sp))
+                Text(label, style = MaterialTheme.typography.labelSmall, color = Palette.SecondaryInk, maxLines = 2)
+            }
+        },
+    )
+}
+
+@Composable
+private fun RecentRunRow(title: String, status: String, createdAt: String, onClick: () -> Unit) {
+    val displayStatus = displayJobStatus(status)
+    val statusColor = when (status.trim().lowercase()) {
+        "completed", "partially_completed" -> Palette.Success
+        "failed", "error" -> Palette.Error
+        "running" -> Palette.Ink
+        "cancelled", "canceled" -> Palette.Cancelled
+        else -> Palette.Warning
+    }
+    val statusIcon = when (status.trim().lowercase()) {
+        "completed", "partially_completed" -> EditorialIconKind.CheckCircle
+        "failed", "error" -> EditorialIconKind.AlertCircle
+        "running" -> EditorialIconKind.Activity
+        "cancelled", "canceled" -> EditorialIconKind.AlertCircle
+        else -> EditorialIconKind.Clock
+    }
+    EditorialInteractiveSurface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 62.dp),
+        contentDescription = "$title, $displayStatus, ${formatLocalTimestamp(createdAt)}. Open training run.",
+        containerColor = Palette.Background,
+        pressedBackground = Palette.Ink.copy(alpha = 0.035f),
+        content = {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                EditorialIcon(statusIcon, Modifier.size(19.dp), statusColor, "$displayStatus status")
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text("${displayStatus.uppercase()} · ${formatLocalTimestamp(createdAt)}", style = MaterialTheme.typography.labelSmall, color = statusColor, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+                EditorialIcon(EditorialIconKind.ChevronRight, Modifier.size(17.dp), Palette.SecondaryInk)
+            }
+        },
+    )
 }
 
 @Composable private fun ModelsPage(state: MonitoringUiState, token: String, vm: MonitoringViewModel, openTraining: () -> Unit) {
     var retrainModel by remember { mutableStateOf<SavedModelDto?>(null) }
     var predictModel by remember { mutableStateOf<SavedModelDto?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
+    val searchInteractionSource = remember { MutableInteractionSource() }
+    val searchFocused by searchInteractionSource.collectIsFocusedAsState()
+    val searchBorderColor by animateColorAsState(
+        targetValue = if (searchFocused) Palette.Ink else Palette.Border,
+        animationSpec = tween(150, easing = FastOutSlowInEasing),
+        label = "model-search-border",
+    )
+    val searchIconColor by animateColorAsState(
+        targetValue = if (searchFocused) Palette.Ink else Palette.SecondaryInk,
+        animationSpec = tween(150, easing = FastOutSlowInEasing),
+        label = "model-search-icon",
+    )
     val listState = rememberLazyListState()
     LaunchedEffect(state.message) {
         if (state.message?.startsWith("Retraining job ") == true) {
@@ -257,10 +571,11 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
         }
         item(key = "models-search") {
             OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
-                singleLine = true, placeholder = { Text("Search models", color = Palette.SecondaryInk) }, leadingIcon = { Text("⌕", color = Palette.SecondaryInk) },
+                interactionSource = searchInteractionSource,
+                singleLine = true, placeholder = { Text("Search models", color = Palette.SecondaryInk) }, leadingIcon = { Text("⌕", color = searchIconColor) },
                 trailingIcon = if (query.isNotEmpty()) ({ IconButton(onClick = { query = "" }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = "Clear search" }) { Text("×") } }) else null,
                 shape = RectangleShape, textStyle = MaterialTheme.typography.bodyMedium, colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Palette.Ink, unfocusedBorderColor = Palette.Border, focusedContainerColor = Palette.Surface, unfocusedContainerColor = Palette.Surface))
+                    focusedBorderColor = searchBorderColor, unfocusedBorderColor = searchBorderColor, focusedContainerColor = Palette.Surface, unfocusedContainerColor = Palette.Surface))
         }
         item(key = "models-feedback") {
             if (state.modelsError != null) {
@@ -273,18 +588,38 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
         if (state.models.isEmpty() && !state.modelsRefreshing && state.modelsError == null) item { EditorialEmptyState("No saved models.", "Save a completed candidate from the web workspace to see it here.") }
         if (visibleModels.isEmpty() && state.models.isNotEmpty() && query.isNotBlank()) item { EditorialEmptyState("No matches.", "Try another model, algorithm, or dataset name.") }
         items(visibleModels, key = { it.id }) { model ->
+            var showVersionHistory by remember(model.id) { mutableStateOf(false) }
             Column(Modifier.fillMaxWidth().padding(vertical = 15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(readableModelName(model.name), style = MaterialTheme.typography.titleLarge)
                 TechnicalLabel("${model.versions.lastOrNull()?.algorithm ?: "MODEL"} · ${model.problemType}")
-                Text("${state.datasets.firstOrNull { it.id == model.sourceDatasetId }?.name ?: "Source dataset"} · ${model.versions.size} version(s)", style = MaterialTheme.typography.bodySmall, color = Palette.SecondaryInk)
-                model.versions.maxByOrNull { it.versionNumber }?.let { version ->
+                val latestModelVersion = model.versions.maxByOrNull { it.versionNumber }
+                val latestDatasetName = latestModelVersion?.trainingParameters?.get("dataset_name")
+                    ?.takeIf { it.isJsonPrimitive }?.asString
+                    ?: state.datasets.firstOrNull { it.id == model.sourceDatasetId }?.name
+                    ?: "Source dataset"
+                Text("$latestDatasetName · ${model.versions.size} version(s)", style = MaterialTheme.typography.bodySmall, color = Palette.SecondaryInk)
+                latestModelVersion?.let { version ->
                     Text("VERSION ${version.versionNumber} · ${formatLocalTimestamp(version.createdAt)}", style = MaterialTheme.typography.labelSmall)
+                    val sourceVersionId = version.trainingParameters["source_model_version_id"]?.takeIf { it.isJsonPrimitive }?.asString
+                    val sourceVersionNumber = model.versions.firstOrNull { it.id == sourceVersionId }?.versionNumber
+                    if (sourceVersionNumber != null) Text("RETRAINED FROM V$sourceVersionNumber · $latestDatasetName", style = MaterialTheme.typography.labelSmall, color = Palette.SecondaryInk)
                     val keys = if (model.problemType.equals("classification", true)) listOf("accuracy", "f1") else listOf("rmse", "r2")
                     MetricGrid(keys.map { key -> key.uppercase() to formatModelMetric(version.metrics[key], key == "accuracy" || key == "f1") })
                 }
+                if (model.versions.size > 1) {
+                    TextButton(onClick = { showVersionHistory = !showVersionHistory }, modifier = Modifier.heightIn(min = 40.dp)) {
+                        Text(if (showVersionHistory) "HIDE VERSION HISTORY" else "VERSION HISTORY · ${model.versions.size - 1}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (showVersionHistory) model.versions.sortedByDescending { it.versionNumber }.drop(1).forEach { version ->
+                        val versionDataset = version.trainingParameters["dataset_name"]?.takeIf { it.isJsonPrimitive }?.asString
+                            ?: state.datasets.firstOrNull { it.id == model.sourceDatasetId }?.name
+                            ?: "Source dataset"
+                        Text("V${version.versionNumber} · ${version.algorithm} · $versionDataset · ${formatLocalTimestamp(version.createdAt)}", style = MaterialTheme.typography.bodySmall, color = Palette.SecondaryInk)
+                    }
+                }
                 Row(Modifier.fillMaxWidth().padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PrimaryActionButton("Predict", { predictModel = model; vm.openPrediction(token, model.id) }, Modifier.weight(1f), state.activeAction == null)
-                    SecondaryActionButton("Retrain", { retrainModel = model }, Modifier.weight(1f), state.activeAction == null)
+                    PrimaryActionButton("Predict", { predictModel = model; vm.openPrediction(token, model.id) }, Modifier.weight(1f), state.activeAction == null, pressFeedback = true)
+                    SecondaryActionButton("Retrain", { retrainModel = model }, Modifier.weight(1f), state.activeAction == null, pressFeedback = true)
                 }
                 Spacer(Modifier.height(7.dp)); EditorialDivider()
             }
@@ -293,20 +628,18 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
     retrainModel?.let { model ->
         val latest = model.versions.maxByOrNull { it.versionNumber }
         val available = if (model.problemType.equals("classification", true)) state.algorithms.classification else state.algorithms.regression
-        val initial = latest?.algorithm?.takeIf { it in available } ?: available.firstOrNull()
-        var selected by remember(model.id) { mutableStateOf(initial?.let(::setOf) ?: emptySet()) }
+        val sourceAlgorithm = latest?.algorithm
+        val algorithmAvailable = sourceAlgorithm != null && sourceAlgorithm in available
         AlertDialog(onDismissRequest = { retrainModel = null }, title = { Text("Retrain ${readableModelName(model.name)}") },
             text = { Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                Text("The backend will reuse the saved dataset, target, preprocessing settings, and training defaults.", color = Palette.Muted)
-                if (available.isEmpty()) Text("Training options are unavailable. Retry after reconnecting.", color = Palette.Error)
-                available.forEach { algorithm -> Row {
-                    Checkbox(checked = algorithm in selected, onCheckedChange = { checked -> selected = if (checked) selected + algorithm else selected - algorithm })
-                    Text(algorithm, modifier = Modifier.padding(top = 12.dp))
-                } }
+                Text("The backend uses the latest version's dataset and saved preprocessing settings by default.", color = Palette.Muted)
+                Text("ALGORITHM · ${sourceAlgorithm ?: "UNAVAILABLE"} (LOCKED)", style = MaterialTheme.typography.labelSmall)
+                Text("Dataset · ${latest?.trainingParameters?.get("dataset_name")?.takeIf { it.isJsonPrimitive }?.asString ?: state.datasets.firstOrNull { it.id == model.sourceDatasetId }?.name ?: "Source dataset"}", style = MaterialTheme.typography.bodySmall, color = Palette.SecondaryInk)
+                if (!algorithmAvailable) Text("The saved algorithm is not available for this task. Retraining is disabled.", color = Palette.Error)
                 state.actionError?.let { Notice(it, true) }
             } },
-            confirmButton = { TextButton(enabled = selected.isNotEmpty() && state.activeAction == null, onClick = {
-                vm.startRetraining(token, model, RetrainingRequestDto(selected.toList(), testSize = latest?.trainingParameters?.get("test_size")?.takeIf { it.isJsonPrimitive }?.asDouble ?: 0.2,
+            confirmButton = { FeedbackTextButton(enabled = algorithmAvailable && state.activeAction == null, onClick = {
+                vm.startRetraining(token, model, RetrainingRequestDto(listOfNotNull(sourceAlgorithm), testSize = latest?.trainingParameters?.get("test_size")?.takeIf { it.isJsonPrimitive }?.asDouble ?: 0.2,
                     randomState = latest?.trainingParameters?.get("random_state")?.takeIf { it.isJsonPrimitive }?.asInt ?: 42, preprocessingEnabled = null))
             }) { Text(if (state.activeAction == "retraining") "Starting…" else "Start retraining") } },
             dismissButton = { TextButton(onClick = { retrainModel = null }) { Text("Cancel") } })
@@ -379,15 +712,16 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
                 }
                 inputError = null; vm.runPrediction(token, model.id, input)
             } catch (error: IllegalArgumentException) { inputError = error.message }
-        }, modifier = Modifier.fillMaxWidth(), enabled = schema != null && state.activeAction == null) },
+        }, modifier = Modifier.fillMaxWidth(), enabled = schema != null && state.activeAction == null, pressFeedback = true) },
         dismissButton = { TextButton(onClick = { close(); vm.closePrediction() }) { Text("Close") } })
 }
 
-@Composable private fun TrainingPage(state: MonitoringUiState, token: String, vm: MonitoringViewModel) {
+@Composable private fun TrainingPage(state: MonitoringUiState, token: String, vm: MonitoringViewModel, filter: RunFilter = RunFilter.All) {
     var cancelJob by remember { mutableStateOf<MonitoringJobDto?>(null) }
     var saveCandidate by remember { mutableStateOf<Pair<MonitoringJobDto, TrainingCandidateDto>?>(null) }
     var confirmClearHistory by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val visibleJobs = filterRuns(state.jobs, filter)
     val hasClearableHistory = state.jobs.any { isTerminalTrainingStatus(it.status) }
     val hasUnsavedCandidates = state.jobs.any { job ->
         job.experiments.any { candidate ->
@@ -396,23 +730,29 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
             }
         }
     }
-    LaunchedEffect(state.focusedJobId, state.jobs) {
-        val index = state.jobs.indexOfFirst { it.id == state.focusedJobId }
-        if (index >= 0) listState.animateScrollToItem(index + 2)
+    LaunchedEffect(filter) { listState.scrollToItem(0) }
+    LaunchedEffect(state.focusedJobId, visibleJobs) {
+        val index = visibleJobs.indexOfFirst { it.id == state.focusedJobId }
+        if (index >= 0) listState.animateScrollToItem(index + 3)
     }
-    val activeJob = state.jobs.firstOrNull { isActiveTrainingStatus(it.status) }
-    val latestStatus = state.jobs.firstOrNull()?.status?.lowercase()
-    val heading = when {
-        activeJob != null -> "Learning in progress."
-        latestStatus == "completed" -> "Training complete."
-        latestStatus == "partially_completed" -> "Pipeline complete."
-        latestStatus == "failed" -> "Training failed."
-        latestStatus == "cancelled" -> "Training cancelled."
-        else -> "Training activity."
+    val activeJob = visibleJobs.firstOrNull { isActiveTrainingStatus(it.status) }
+    val latestStatus = visibleJobs.firstOrNull()?.status?.lowercase()
+    val heading = when (filter) {
+        RunFilter.Active -> "Active training."
+        RunFilter.Completed -> "Completed runs."
+        RunFilter.Failed -> "Failed runs."
+        RunFilter.All -> when {
+            activeJob != null -> "Learning in progress."
+            latestStatus == "completed" -> "Training complete."
+            latestStatus == "partially_completed" -> "Pipeline complete."
+            latestStatus == "failed" -> "Training failed."
+            latestStatus == "cancelled" || latestStatus == "canceled" -> "Training cancelled."
+            else -> "Training activity."
+        }
     }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(0.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
         item(key = "training-heading") {
-            Page(heading, "TRAINING AND RETRAINING · SHARED WORKSPACE")
+            Page(heading, "${filter.name} · TRAINING AND RETRAINING · SHARED WORKSPACE")
         }
         item(key = "training-feedback") {
             ErrorPanel(state) { vm.refresh(token) }
@@ -426,10 +766,17 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
                 onClearAll = { confirmClearHistory = true },
             )
         }
-        if (state.jobs.isEmpty() && !state.isLoading) item {
-            EditorialEmptyState("A fresh start.", "Your future training sessions will appear here.")
+        if (visibleJobs.isEmpty() && !state.isLoading) item {
+            val emptyTitle = when (filter) {
+                RunFilter.Active -> "No active training."
+                RunFilter.Completed -> "No completed runs."
+                RunFilter.Failed -> "No failed runs."
+                RunFilter.All -> "A fresh start."
+            }
+            val emptyBody = if (filter == RunFilter.All) "Your future training sessions will appear here." else "Training sessions in this category will appear here."
+            EditorialEmptyState(emptyTitle, emptyBody)
         }
-        items(state.jobs, key = { it.id }) { job -> InfoCard {
+        items(visibleJobs, key = { it.id }) { job -> InfoCard {
             val modelName = job.sourceModelId?.let { id -> state.models.firstOrNull { it.id == id }?.let { readableModelName(it.name) } }
             val stage = job.executionLogs.lastOrNull { !it.stage.isNullOrBlank() }?.stage
             if (isActiveTrainingStatus(job.status)) {
@@ -519,15 +866,17 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
         }
         item(key = "alerts-controls") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (state.notifications.any { !it.isRead }) TextButton(
+                if (state.notifications.any { !it.isRead }) FeedbackTextButton(
                     enabled = state.activeAction == null,
                     onClick = { vm.markAllRead(token); TrainingNotifications.dismissAll(context) },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) { Text("MARK ALL READ", style = MaterialTheme.typography.labelSmall) }
-                if (state.notifications.isNotEmpty()) TextButton(
+                if (state.notifications.isNotEmpty()) FeedbackTextButton(
                     enabled = state.activeAction == null,
                     onClick = { confirmClear = true },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentColor = Palette.Error,
+                    pressedBackground = Palette.Error.copy(alpha = .08f),
                 ) { Text("CLEAR ALL", style = MaterialTheme.typography.labelSmall) }
             }
             ErrorPanel(state) { vm.refresh(token) }
@@ -544,15 +893,15 @@ fun WorkspaceScreen(user: UserDto, accessToken: String, onSignOut: () -> Unit,
             Text(readableNotificationDescription(event.description), color = Palette.SecondaryInk, style = MaterialTheme.typography.bodyMedium)
             SemanticStatus(event.status.replace('_', ' '), event.status)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                TextButton(onClick = { openTraining(event) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("VIEW RUN", style = MaterialTheme.typography.labelSmall) }
+                FeedbackTextButton(onClick = { openTraining(event) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), pressScale = true) { Text("VIEW RUN", style = MaterialTheme.typography.labelSmall) }
                 if (!event.isRead) TextButton(enabled = state.activeAction == null, onClick = { vm.markRead(token, event.id); TrainingNotifications.dismiss(context, event.id) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("MARK READ", style = MaterialTheme.typography.labelSmall) }
-                TextButton(enabled = state.activeAction == null, onClick = { vm.clearNotification(token, event.id); TrainingNotifications.dismiss(context, event.id) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("DISMISS", style = MaterialTheme.typography.labelSmall) }
+                FeedbackTextButton(enabled = state.activeAction == null, onClick = { vm.clearNotification(token, event.id); TrainingNotifications.dismiss(context, event.id) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), pressedBackground = Palette.Ink.copy(alpha = .04f)) { Text("DISMISS", style = MaterialTheme.typography.labelSmall) }
             }
         } }
     }
     if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false }, title = { Text("Clear all notifications?") },
         text = { Text("This only clears notifications. Training history, saved models, and model artifacts will remain unchanged.") },
-        confirmButton = { TextButton(enabled = state.activeAction == null, onClick = { confirmClear = false; vm.clearNotifications(token); TrainingNotifications.dismissAll(context) }) { Text("Clear all") } },
+        confirmButton = { FeedbackTextButton(enabled = state.activeAction == null, onClick = { confirmClear = false; vm.clearNotifications(token); TrainingNotifications.dismissAll(context) }, contentColor = Palette.Error, pressedBackground = Palette.Error.copy(alpha = .08f)) { Text("Clear all") } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } })
 }
 
@@ -616,7 +965,6 @@ private fun MetricGrid(metrics: List<Pair<String, String>>) {
     if (state.isRefreshing) Text("Syncing…", color = Palette.Muted, style = MaterialTheme.typography.labelSmall)
 }
 @Composable private fun Page(title: String, subtitle: String) { EditorialScreenHeader(title, subtitle) }
-@Composable private fun StatCard(label: String, value: String, modifier: Modifier = Modifier) { Column(modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(value, style = MaterialTheme.typography.displaySmall.copy(fontSize = 48.sp, lineHeight = 50.sp), color = Palette.Ink); TechnicalLabel(label) } }
 @Composable private fun InfoCard(content: @Composable ColumnScope.() -> Unit) { Column(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { EditorialDivider(); Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp), content = content) } }
 @Composable private fun EmptyCard(title: String, text: String) { EditorialEmptyState(title, text) }
 @Composable private fun Notice(message: String, error: Boolean = false) { Text(message, color = if (error) Palette.Error else Palette.Success, style = MaterialTheme.typography.bodySmall) }

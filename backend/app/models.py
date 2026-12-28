@@ -198,6 +198,9 @@ class Model(Base):
     source_dataset_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="RESTRICT"), nullable=False, index=True
     )
+    # Monotonic allocator: deleting the highest visible version must not cause
+    # a later save to reuse a version number that was already issued.
+    next_version_number: Mapped[int] = mapped_column(nullable=False, default=1, server_default="1")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     owner: Mapped[User] = relationship(back_populates="models")

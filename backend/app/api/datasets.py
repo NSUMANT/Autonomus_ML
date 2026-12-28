@@ -1,4 +1,6 @@
 import os
+import csv
+from itertools import islice
 import tempfile
 import uuid
 from pathlib import Path
@@ -7,16 +9,30 @@ from typing import Annotated
 import pandas as pd
 from fastapi import APIRouter, File, HTTPException, Response, UploadFile, status
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from app.api.dataset_access import dataset_path, get_owned_dataset
+from app.api.dataset_access import dataset_path, get_owned_dataset, get_owned_version_for_dataset
 from app.api.dependencies import CurrentUser, DbSession
 from app.core.config import settings
 from app.models import Dataset, PreprocessingJob
 from app.schemas import DatasetList, DatasetRead
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
+
+
+class DatasetPreviewResponse(BaseModel):
+    dataset_id: uuid.UUID
+    filename: str
+    total_rows: int
+    total_columns: int
+    file_size: int
+    columns: list[dict[str, object]]
+    rows: list[list[str | None]]
+    offset: int
+    limit: int
+    has_more: bool
 
 
 def _safe_filename(filename: str | None) -> str:
@@ -63,7 +79,12 @@ async def upload_dataset(
         os.replace(temporary_path, target_path)
         temporary_path = None
         columns = [
-            {"name": str(column), "data_type": str(dtype)}
+            {
+                "name": str(column),
+                "data_type": str(dtype),
+                "missing_count": int(frame[column].isna().sum()),
+                "unique_count": int(frame[column].nunique(dropna=True)),
+            }
             for column, dtype in zip(frame.columns, frame.dtypes, strict=True)
         ]
         dataset = Dataset(
@@ -106,6 +127,79 @@ def list_datasets(user: CurrentUser, db: DbSession) -> DatasetList:
 @router.get("/{dataset_id}", response_model=DatasetRead)
 def get_dataset(dataset_id: uuid.UUID, user: CurrentUser, db: DbSession) -> Dataset:
     return get_owned_dataset(db, user.id, dataset_id)
+
+
+@router.get("/{dataset_id}/preview", response_model=DatasetPreviewResponse)
+def preview_dataset(
+    dataset_id: uuid.UUID,
+    user: CurrentUser,
+    db: DbSession,
+    offset: int = 0,
+    limit: int = 25,
+    version_id: uuid.UUID | None = None,
+) -> DatasetPreviewResponse:
+    """Read a bounded page of an owned CSV without loading its full contents."""
+    if offset < 0 or offset > 1_000_000_000:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="offset is out of range")
+    if limit < 1 or limit > 100:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="limit must be between 1 and 100")
+    dataset = get_owned_dataset(db, user.id, dataset_id)
+    if version_id is not None:
+        version = get_owned_version_for_dataset(db, user.id, dataset.id, version_id)
+        path = settings.upload_dir / version.storage_key
+        filename = version.name
+        file_size = version.file_size
+        row_count = version.row_count
+        column_count = version.column_count
+        columns = version.columns or []
+    else:
+        path = dataset_path(dataset)
+        filename = dataset.original_filename
+        file_size = dataset.file_size
+        row_count = dataset.row_count
+        column_count = dataset.column_count
+        columns = dataset.columns or []
+    if not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset file is unavailable")
+    if offset >= row_count:
+        return DatasetPreviewResponse(
+            dataset_id=dataset.id,
+            filename=filename,
+            total_rows=row_count,
+            total_columns=column_count,
+            file_size=file_size,
+            columns=columns,
+            rows=[],
+            offset=offset,
+            limit=limit,
+            has_more=False,
+        )
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as source:
+            reader = csv.reader(source)
+            next(reader, None)
+            # CSV's iterator handles quoted newlines while retaining bounded memory.
+            page = list(islice((row for row in reader if row), offset, offset + limit + 1))
+    except (OSError, UnicodeDecodeError, csv.Error) as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Stored CSV could not be read") from error
+
+    has_more = len(page) > limit
+    page = page[:limit]
+    rows: list[list[str | None]] = []
+    for row in page:
+        rows.append([row[index] if index < len(row) and row[index] != "" else None for index in range(column_count)])
+    return DatasetPreviewResponse(
+        dataset_id=dataset.id,
+        filename=filename,
+        total_rows=row_count,
+        total_columns=column_count,
+        file_size=file_size,
+        columns=columns,
+        rows=rows,
+        offset=offset,
+        limit=limit,
+        has_more=has_more,
+    )
 
 
 @router.get("/{dataset_id}/file", response_class=FileResponse, response_model=None)

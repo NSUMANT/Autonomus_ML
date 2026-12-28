@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import joblib
+import numpy as np
 import os
 import signal
 import subprocess
@@ -14,6 +16,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
@@ -43,7 +46,7 @@ from app.models import (
     TrainingJob,
     User,
 )
-from app.schemas import RetrainingRequest, TrainingJobCreate, TrainingJobList, TrainingJobRead
+from app.schemas import RetrainingCompatibilityRead, RetrainingRequest, TrainingJobCreate, TrainingJobList, TrainingJobRead
 from ml_engine.training.engine import TrainingError, algorithms_for, train_candidate
 from ml_engine.training.mlflow_tracking import finish_run, start_run
 
@@ -76,6 +79,283 @@ def _candidate_event(db, job: TrainingJob, algorithm: str, stage: str, seconds: 
 
 def _column_names(columns: list[dict[str, Any]]) -> list[str]:
     return [str(column.get("name")) for column in columns if column.get("name")]
+
+
+def _artifact_feature_columns(version: ModelVersion, user_id: uuid.UUID) -> list[str]:
+    artifact = Path(version.model_artifact_path).resolve()
+    root = (Path(settings.upload_dir) / "models" / str(user_id)).resolve()
+    if root not in artifact.parents or not artifact.is_file():
+        return []
+    try:
+        pipeline = joblib.load(artifact)
+        columns = getattr(pipeline, "feature_names_in_", [])
+        return [str(column) for column in columns]
+    except Exception:
+        return []
+
+
+def _retraining_source(db, user_id: uuid.UUID, model: Model) -> tuple[ModelVersion, TrainingJob | SimpleNamespace, dict[str, Any], str, list[str], dict[str, str], list[str]]:
+    if not model.versions:
+        raise HTTPException(status_code=409, detail="Model has no saved version to retrain")
+    latest = model.versions[0]
+    experiment = db.get(Experiment, latest.experiment_id)
+    previous_job = db.get(TrainingJob, experiment.job_id) if experiment else None
+    params = latest.training_parameters or {}
+    recovery_warnings: list[str] = []
+    if previous_job is not None and previous_job.user_id != user_id:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Saved version v{latest.version_number} links to a training job owned by another account. "
+                    "Its source configuration cannot be recovered safely."),
+        )
+    if previous_job is not None and previous_job.source_model_id is not None and previous_job.source_model_id != model.id:
+        linked_model = db.scalar(select(Model).where(Model.id == previous_job.source_model_id))
+        if linked_model is None or linked_model.user_id != user_id:
+            raise HTTPException(
+                status_code=409,
+                detail=(f"Saved version v{latest.version_number} references unavailable model lineage. "
+                        "Restore the owned source model record or save a fresh candidate under this model."),
+            )
+        recovery_warnings.append(
+            f"Recovered this version's saved training configuration. Its legacy job points to a different owned model; "
+            "new candidates will be linked to this saved model ID."
+        )
+
+    target_column = params.get("target_column") or (previous_job.target_column if previous_job else None)
+    if not target_column:
+        job_state = "missing" if previous_job is None else "does not contain a target column"
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Cannot retrain saved model version v{latest.version_number}: its linked training job is {job_state} "
+                    "and saved version metadata has no target_column. Restore that job's target configuration or train "
+                    "a new candidate from Pipeline and save it as a separate model."),
+        )
+
+    stored_dataset_id = params.get("dataset_id")
+    if isinstance(stored_dataset_id, str):
+        try:
+            stored_dataset_id = uuid.UUID(stored_dataset_id)
+        except ValueError:
+            stored_dataset_id = None
+    dataset_id = previous_job.dataset_id if previous_job is not None else (stored_dataset_id or model.source_dataset_id)
+    source_dataset = db.scalar(select(Dataset).where(Dataset.id == dataset_id, Dataset.user_id == user_id))
+    if source_dataset is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Cannot recover the source dataset for saved model version v{latest.version_number}. "
+                    "The recorded dataset is unavailable to this account; choose another owned compatible dataset "
+                    "after restoring its target and feature metadata."),
+        )
+
+    feature_columns = params.get("feature_columns")
+    if not isinstance(feature_columns, list) or not feature_columns or not all(isinstance(item, str) for item in feature_columns):
+        feature_columns = _artifact_feature_columns(latest, user_id)
+        if feature_columns:
+            recovery_warnings.append(
+                f"Recovered the ordered feature schema for version v{latest.version_number} from its saved model artifact."
+            )
+        elif previous_job is not None:
+            try:
+                source_frame = _load_job_frame(db, previous_job)
+                training_rows = source_frame.dropna(subset=[target_column]).copy()
+                if previous_job.preprocessing_enabled and (previous_job.preprocessing_config or {}).get("remove_duplicates"):
+                    training_rows = training_rows.drop_duplicates()
+                source_features = training_rows.drop(columns=[target_column])
+                source_features = source_features.replace([np.inf, -np.inf], np.nan)
+                source_features = source_features.loc[:, ~source_features.isna().all(axis=0)]
+                source_features = source_features.loc[:, source_features.nunique(dropna=True) > 1]
+                feature_columns = [str(column) for column in source_features.columns]
+                recovery_warnings.append(
+                    f"Recovered the ordered feature schema for version v{latest.version_number} by reapplying the original "
+                    "feature filtering to the exact source data recorded by its training job."
+                )
+            except Exception as error:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(f"Cannot recover feature columns for saved model version v{latest.version_number}: "
+                            f"the artifact has no feature names and its exact source data could not be loaded ({_error_text(error)})."),
+                ) from error
+        else:
+            raise HTTPException(
+                status_code=409,
+                detail=(f"Cannot recover feature columns for saved model version v{latest.version_number}: "
+                        "the saved metadata and artifact do not contain the ordered feature schema, and its historical training job is missing. "
+                        "Restore the training job or start a fresh Pipeline experiment."),
+            )
+    if not feature_columns:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Cannot recover feature columns for saved model version v{latest.version_number}: "
+                    "the saved metadata, model artifact, and owned source dataset do not provide a feature schema."),
+        )
+
+    numeric = set(params.get("numeric_features") or [])
+    categorical = set(params.get("categorical_features") or [])
+    if not numeric and not categorical:
+        for column in source_dataset.columns or []:
+            name = column.get("name")
+            dtype = str(column.get("data_type", "")).lower()
+            if name in feature_columns:
+                (numeric if any(token in dtype for token in ("int", "float", "double", "decimal")) else categorical).add(name)
+    feature_types = {
+        column: "numeric" if column in numeric else "categorical"
+        for column in feature_columns
+    }
+    if previous_job is None:
+        previous_job = SimpleNamespace(
+            user_id=user_id,
+            dataset_id=dataset_id,
+            source_version_id=None,
+            target_column=target_column,
+            preprocessing_enabled=bool(params.get("preprocessing_enabled", False)),
+            preprocessing_config=dict(params.get("preprocessing_config") or {}),
+            historical_job_missing=True,
+        )
+        recovery_warnings.append(
+            f"Recovered retraining configuration for version v{latest.version_number} from saved version metadata. "
+            "Its historical job record is missing, so the selected source dataset will be loaded without a historical processed-file reference."
+        )
+    problem_type = getattr(model.problem_type, "value", model.problem_type)
+    if latest.algorithm not in algorithms_for(problem_type):
+        raise HTTPException(status_code=409, detail="The saved model algorithm is unavailable for its task type")
+    return latest, previous_job, params, target_column, feature_columns, feature_types, recovery_warnings
+
+
+def _assess_retraining_dataset(
+    db,
+    user_id: uuid.UUID,
+    model: Model,
+    dataset: Dataset,
+    preprocessing_mode: str,
+    preprocessing_config_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    latest, previous_job, params, target_column, required, feature_types, recovery_warnings = _retraining_source(db, user_id, model)
+    if preprocessing_mode == "configure":
+        preprocessing_enabled = True
+        saved_config = dict(preprocessing_config_override or {"impute_missing": True, "remove_duplicates": False})
+    else:
+        preprocessing_enabled = bool(params.get("preprocessing_enabled", previous_job.preprocessing_enabled))
+        saved_config = dict(params.get("preprocessing_config") or previous_job.preprocessing_config or {})
+    dataset_version_id = None
+    if preprocessing_mode == "reuse_saved" and dataset.id == previous_job.dataset_id and previous_job.source_version_id:
+        source_version = db.scalar(select(PreprocessedDataset).where(
+            PreprocessedDataset.id == previous_job.source_version_id,
+            PreprocessedDataset.user_id == user_id,
+            PreprocessedDataset.source_dataset_id == dataset.id,
+        ))
+        if source_version is None:
+            raise HTTPException(status_code=409, detail="The processed source version used by this model is unavailable")
+        dataset_version_id = source_version.id
+        frame = read_frame(settings.upload_dir / source_version.storage_key)
+    else:
+        frame = read_frame(dataset_path(dataset))
+
+    errors: list[str] = []
+    warnings: list[str] = list(recovery_warnings)
+    if getattr(previous_job, "historical_job_missing", False):
+        if preprocessing_mode == "reuse_saved" and not (
+            "preprocessing_enabled" in params and "preprocessing_config" in params
+        ):
+            errors.append(
+                "The historical training job is missing and its saved preprocessing settings cannot be recovered. "
+                "Choose Configure for selected dataset to provide new preprocessing settings."
+            )
+        elif preprocessing_mode == "configure":
+            warnings.append("The historical preprocessing settings are unavailable; this candidate will use the new configuration shown here.")
+    columns = [str(column) for column in frame.columns]
+    missing = [column for column in required if column not in frame.columns]
+    additional = [column for column in columns if column != target_column and column not in required]
+    if target_column not in frame.columns:
+        errors.append(f"Target column '{target_column}' is missing from {dataset.name}.")
+    if missing:
+        errors.append("Required model feature columns are missing: " + ", ".join(missing) + ".")
+    if additional:
+        warnings.append(
+            f"{len(additional)} additional column(s) will be excluded to preserve the saved model's feature order: "
+            + ", ".join(additional[:8]) + ("…" if len(additional) > 8 else "") + "."
+        )
+    if len(frame.index) < 5:
+        errors.append("At least 5 rows are required to create training and evaluation splits.")
+
+    if target_column in frame.columns:
+        target = frame[target_column]
+        if target.isna().all():
+            errors.append(f"Target column '{target_column}' has no usable values.")
+        elif model.problem_type == ProblemType.regression:
+            numeric_target = pd.to_numeric(target, errors="coerce")
+            invalid = target.notna() & numeric_target.isna()
+            if invalid.any():
+                errors.append(f"Regression target '{target_column}' contains non-numeric values.")
+            elif numeric_target.notna().sum() < 5:
+                errors.append("Fewer than 5 numeric target values are available for regression.")
+            if target.isna().any():
+                warnings.append(f"{int(target.isna().sum())} rows with a missing target will be excluded.")
+        elif target.dropna().nunique() < 2:
+            errors.append("Classification requires at least two distinct target classes.")
+        else:
+            saved_labels = params.get("class_labels")
+            current_labels = [str(item) for item in target.dropna().unique()]
+            if isinstance(saved_labels, list) and {str(item) for item in saved_labels} != set(current_labels):
+                warnings.append("Classification target labels differ from the saved version; the label mapping will be refit on this dataset.")
+            if target.isna().any():
+                warnings.append(f"{int(target.isna().sum())} rows with a missing target will be excluded.")
+
+    if not missing:
+        for column in required:
+            values = frame[column]
+            if values.isna().all():
+                errors.append(f"Required feature '{column}' has no usable values.")
+                continue
+            expected = feature_types.get(column)
+            if expected == "numeric":
+                converted = pd.to_numeric(values, errors="coerce")
+                invalid = values.notna() & converted.isna()
+                if invalid.any():
+                    errors.append(f"Numerical feature '{column}' contains values that cannot be converted to numbers.")
+                elif not pd.api.types.is_numeric_dtype(values.dtype):
+                    warnings.append(f"Feature '{column}' will be converted to numeric values before training.")
+            elif expected == "categorical" and pd.api.types.is_numeric_dtype(values.dtype):
+                warnings.append(f"Categorical feature '{column}' is numeric in this dataset and will be treated as category labels.")
+
+            if values.isna().any():
+                imputation_enabled = (not preprocessing_enabled or bool(saved_config.get("impute_missing", True)))
+                if not imputation_enabled:
+                    warnings.append(
+                        f"Feature '{column}' has {int(values.isna().sum())} missing values; the saved setting would exclude incomplete rows. "
+                        "You can configure imputation before starting."
+                    )
+
+    if not errors and required:
+        saved_categories = params.get("categorical_values") or {}
+        for column in required:
+            known = set(str(item) for item in saved_categories.get(column, []))
+            actual = set(str(item) for item in frame[column].dropna().unique())
+            if known and actual - known:
+                warnings.append(
+                    f"Feature '{column}' has new category values. Its encoder will be refit using the selected dataset's training split."
+                )
+
+    status_value = "incompatible" if errors else "compatible_with_changes" if warnings else "compatible"
+    return {
+        "model_id": model.id,
+        "source_version_id": latest.id,
+        "algorithm": latest.algorithm,
+        "problem_type": getattr(model.problem_type, "value", model.problem_type),
+        "target_column": target_column,
+        "dataset_id": dataset.id,
+        "dataset_version_id": dataset_version_id,
+        "dataset_name": dataset.name,
+        "row_count": len(frame.index),
+        "column_count": len(frame.columns),
+        "status": status_value,
+        "required_features": required,
+        "missing_features": missing,
+        "additional_features": additional,
+        "errors": errors,
+        "warnings": warnings,
+        "preprocessing_config": saved_config,
+        "preprocessing_enabled": preprocessing_enabled,
+    }
 
 
 def _get_owned_job(db, user_id: uuid.UUID, job_id: uuid.UUID) -> TrainingJob:
@@ -284,6 +564,8 @@ def run_training_job(job_id: uuid.UUID) -> None:
                     candidate_id=experiment.id,
                     preprocessing_enabled=job.preprocessing_enabled,
                     preprocessing_config=job.preprocessing_config,
+                    feature_columns=experiment.parameters.get("feature_columns"),
+                    feature_types=experiment.parameters.get("feature_types"),
                     test_size=float(experiment.parameters.get("test_size", 0.2)),
                     random_state=int(experiment.parameters.get("random_state", 42)),
                     stage_callback=record_stage,
@@ -315,13 +597,22 @@ def run_training_job(job_id: uuid.UUID) -> None:
                 # Once the estimator has trained, the candidate result is
                 # authoritative. Auxiliary artifact/MLflow failures are logged
                 # but cannot erase valid metrics or stop later algorithms.
+                dataset_record = db.get(Dataset, job.dataset_id)
+                version_parameters = {
+                    **result.parameters,
+                    "dataset_id": str(job.dataset_id),
+                    "dataset_name": dataset_record.name if dataset_record else "Dataset unavailable",
+                    "source_model_id": str(job.source_model_id) if job.source_model_id else None,
+                    "source_model_version_id": (experiment.parameters or {}).get("source_model_version_id"),
+                    "preprocessing_mode": (experiment.parameters or {}).get("preprocessing_mode", "initial"),
+                }
                 experiment.metrics = normalize_json(result.metrics)
-                experiment.parameters = normalize_json(result.parameters)
+                experiment.parameters = normalize_json(version_parameters)
                 experiment.model_artifact_path = result.model_artifact_path
                 experiment.preprocessing_artifact_path = result.preprocessing_artifact_path
                 experiment.status = JobStatus.completed
                 experiment.error_message = None
-                ml_params.update(result.parameters)
+                ml_params.update(version_parameters)
                 try:
                     evaluation_path = output_dir / f"{experiment.id}_evaluation.json"
                     evaluation_path.write_text(json.dumps(normalize_json({"metrics": result.metrics, "parameters": result.parameters}), allow_nan=False))
@@ -796,6 +1087,26 @@ def create_training_job(
     return job
 
 
+@router.get("/models/{model_id}/retrain/compatibility", response_model=RetrainingCompatibilityRead)
+def check_retraining_compatibility(
+    model_id: uuid.UUID,
+    dataset_id: uuid.UUID,
+    user: CurrentUser,
+    db: DbSession,
+    preprocessing_mode: str = "reuse_saved",
+) -> dict[str, Any]:
+    if preprocessing_mode not in {"reuse_saved", "configure"}:
+        raise HTTPException(status_code=422, detail="Unsupported preprocessing mode")
+    model = db.scalar(select(Model).where(Model.id == model_id, Model.user_id == user.id)
+                      .options(selectinload(Model.versions)))
+    if model is None:
+        raise HTTPException(status_code=404, detail="Model not found")
+    dataset = db.scalar(select(Dataset).where(Dataset.id == dataset_id, Dataset.user_id == user.id))
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    return _assess_retraining_dataset(db, user.id, model, dataset, preprocessing_mode)
+
+
 @router.post("/models/{model_id}/retrain", response_model=TrainingJobRead, status_code=status.HTTP_201_CREATED)
 def retrain_saved_model(
     model_id: uuid.UUID,
@@ -804,58 +1115,48 @@ def retrain_saved_model(
     user: CurrentUser,
     db: DbSession,
 ) -> TrainingJob:
-    """Create an operational retraining job from a saved model's source/config."""
-    _lock_user_and_reject_active_job(db, user.id)
+    """Create an independent retraining job for a selected owned dataset."""
     model = db.scalar(select(Model).where(Model.id == model_id, Model.user_id == user.id)
-                      .options(selectinload(Model.versions)))
+                      .options(selectinload(Model.versions)).with_for_update())
     if model is None:
         raise HTTPException(status_code=404, detail="Model not found")
-    if not model.versions:
-        raise HTTPException(status_code=409, detail="Model has no saved version to retrain")
-    latest: ModelVersion = model.versions[0]
-    original_experiment = db.get(Experiment, latest.experiment_id)
-    previous_job = db.get(TrainingJob, original_experiment.job_id) if original_experiment else None
-    if previous_job is None or previous_job.user_id != user.id or previous_job.dataset_id != model.source_dataset_id:
-        raise HTTPException(status_code=409, detail="The saved model's source training configuration is unavailable")
-    dataset = db.scalar(select(Dataset).where(Dataset.id == model.source_dataset_id, Dataset.user_id == user.id))
+    latest, previous_job, params, target_column, feature_columns, feature_types, _ = _retraining_source(db, user.id, model)
+    if payload.algorithms != [latest.algorithm]:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Retraining is locked to the saved model algorithm: {latest.algorithm}",
+        )
+    dataset_id = payload.dataset_id or previous_job.dataset_id
+    dataset = db.scalar(select(Dataset).where(Dataset.id == dataset_id, Dataset.user_id == user.id))
     if dataset is None:
-        raise HTTPException(status_code=404, detail="Source dataset not found")
-
-    params = latest.training_parameters or {}
-    target_column = params.get("target_column") or previous_job.target_column
-    if not target_column:
-        raise HTTPException(status_code=409, detail="The saved model does not contain a target column")
-    if previous_job.source_version_id is not None:
-        source_version = db.scalar(select(PreprocessedDataset).where(
-            PreprocessedDataset.id == previous_job.source_version_id,
-            PreprocessedDataset.user_id == user.id,
-            PreprocessedDataset.source_dataset_id == dataset.id,
-        ))
-        if source_version is None:
-            raise HTTPException(status_code=409, detail="The processed source version used by this model is unavailable")
-        source_columns = _column_names(source_version.columns)
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    preprocessing_mode = payload.preprocessing_mode or "reuse_saved"
+    if preprocessing_mode not in {"reuse_saved", "configure"}:
+        raise HTTPException(status_code=422, detail="Unsupported preprocessing mode")
+    assessment = _assess_retraining_dataset(
+        db, user.id, model, dataset, preprocessing_mode,
+        payload.preprocessing_config if preprocessing_mode == "configure" else None,
+    )
+    if assessment["status"] == "incompatible":
+        raise HTTPException(status_code=422, detail={
+            "message": "The selected dataset is incompatible with this saved model.",
+            "errors": assessment["errors"],
+        })
+    _lock_user_and_reject_active_job(db, user.id)
+    algorithms = [latest.algorithm]
+    if preprocessing_mode == "configure":
+        preprocessing_enabled = True
+        preprocessing_config = dict(payload.preprocessing_config or {})
     else:
-        source_columns = _column_names(dataset.columns)
-    if target_column not in source_columns:
-        raise HTTPException(status_code=409, detail="The saved target column is missing from its source data")
-
-    problem_type = getattr(model.problem_type, "value", model.problem_type)
-    available = algorithms_for(problem_type)
-    unsupported = [item for item in payload.algorithms if item not in available]
-    if unsupported:
-        raise HTTPException(status_code=422, detail=f"Unsupported algorithms for {problem_type}: {', '.join(unsupported)}")
-    algorithms = list(dict.fromkeys(payload.algorithms))
-    preprocessing_enabled = (payload.preprocessing_enabled if payload.preprocessing_enabled is not None
-                             else previous_job.preprocessing_enabled)
-    preprocessing_config = dict(payload.preprocessing_config if payload.preprocessing_config is not None
-                                else previous_job.preprocessing_config or {})
+        preprocessing_enabled = bool(params.get("preprocessing_enabled", previous_job.preprocessing_enabled))
+        preprocessing_config = dict(params.get("preprocessing_config") or previous_job.preprocessing_config or {})
     test_size = payload.test_size if payload.test_size is not None else float(params.get("test_size", 0.2))
     random_state = payload.random_state if payload.random_state is not None else int(params.get("random_state", 42))
 
     job = TrainingJob(
         user_id=user.id,
         dataset_id=dataset.id,
-        source_version_id=previous_job.source_version_id,
+        source_version_id=assessment["dataset_version_id"],
         source_model_id=model.id,
         job_type="retraining",
         target_column=target_column,
@@ -874,7 +1175,12 @@ def retrain_saved_model(
             parameters={"test_size": test_size, "random_state": random_state,
                         "preprocessing_enabled": preprocessing_enabled,
                         "preprocessing_config": preprocessing_config,
-                        "target_column": target_column, "source_model_id": str(model.id)},
+                        "target_column": target_column, "source_model_id": str(model.id),
+                        "source_model_version_id": str(latest.id),
+                        "feature_columns": feature_columns,
+                        "feature_types": feature_types,
+                        "dataset_id": str(dataset.id), "dataset_name": dataset.name,
+                        "preprocessing_mode": preprocessing_mode},
             status=JobStatus.pending,
         ))
     add_event(db, user_id=user.id, event_type="retraining_queued", title="Retraining job queued",

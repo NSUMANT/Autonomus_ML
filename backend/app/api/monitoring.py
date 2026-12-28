@@ -32,6 +32,7 @@ class DriftAssessmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     dataset_id: uuid.UUID
     version_id: uuid.UUID | None = None
+    model_version_id: uuid.UUID | None = None
     p_value_threshold: float = Field(default=0.05, gt=0, lt=1)
 
 
@@ -351,9 +352,18 @@ def assess_model_drift(
     db: DbSession,
 ) -> dict[str, Any]:
     model = _model_for_user(db, user.id, model_id)
-    latest = db.scalar(select(ModelVersion).where(ModelVersion.model_id == model.id)
-                       .order_by(ModelVersion.version_number.desc()).limit(1))
+    latest_query = select(ModelVersion).where(ModelVersion.model_id == model.id)
+    if payload.model_version_id is not None:
+        latest_query = latest_query.where(ModelVersion.id == payload.model_version_id)
+    else:
+        latest_query = latest_query.order_by(ModelVersion.version_number.desc()).limit(1)
+    # Keep a version shared-locked while its artifact is used for this
+    # assessment; version deletion waits until this request completes.
+    latest_query = latest_query.with_for_update(read=True)
+    latest = db.scalar(latest_query)
     if latest is None:
+        if payload.model_version_id is not None:
+            raise HTTPException(status_code=404, detail="Model version not found")
         raise HTTPException(status_code=409, detail="Model has no saved version")
     reference_dataset, reference = _load_reference(db, user.id, model, latest)
     current_dataset = get_owned_dataset(db, user.id, payload.dataset_id)
@@ -394,6 +404,7 @@ def assess_model_drift(
             parts.append("saved training reference is missing features: " + ", ".join(compatibility["missing_reference_features"]))
         compatibility["message"] = "Dataset compatibility error: " + "; ".join(parts) + ". Drift tests were not run."
         failure = {"method": "schema_validation", "threshold": payload.p_value_threshold,
+                   "model_version_id": str(latest.id), "model_version_number": latest.version_number,
                    "reference_rows": len(reference), "current_rows": len(current),
                    "feature_count": len(features), "evaluated_feature_count": 0,
                    "drifted_feature_count": 0, "features": [],
@@ -435,6 +446,7 @@ def assess_model_drift(
     status_value = "assessment_failed" if evaluated_count == 0 else "drift_detected" if drifted_count else "no_drift"
     severity = "error" if status_value == "assessment_failed" else "high" if share >= 0.5 else "medium" if drifted else "none"
     result = {"method": "per_feature_statistical_tests", "threshold": payload.p_value_threshold,
+              "model_version_id": str(latest.id), "model_version_number": latest.version_number,
               "reference_rows": len(reference), "current_rows": len(current),
               "feature_count": len(features), "evaluated_feature_count": evaluated_count,
               "drifted_feature_count": drifted_count, "features": feature_results,

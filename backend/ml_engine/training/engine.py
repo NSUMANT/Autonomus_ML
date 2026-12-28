@@ -191,6 +191,8 @@ def _prepare_features(
     problem_type: str,
     preprocessing_enabled: bool,
     preprocessing_config: dict[str, Any],
+    feature_columns: list[str] | None = None,
+    feature_types: dict[str, str] | None = None,
 ) -> tuple[pd.DataFrame, pd.Series, list[str], list[str], bool]:
     if target_column not in frame.columns:
         raise TrainingError(f"Target column '{target_column}' was not found in the dataset")
@@ -205,10 +207,22 @@ def _prepare_features(
         )
 
     features = data.drop(columns=[target_column])
+    if feature_columns is not None:
+        missing_columns = [column for column in feature_columns if column not in features.columns]
+        if missing_columns:
+            raise TrainingError(
+                "Required model features are missing from the selected dataset: "
+                + ", ".join(missing_columns)
+            )
+        # Retraining uses the source version's feature contract and order.
+        # Extra dataset columns are never implicitly added to the model.
+        features = features.loc[:, feature_columns].copy()
     features = features.replace([np.inf, -np.inf], np.nan)
-    # Columns that are entirely empty cannot contribute to a model.
-    features = features.loc[:, ~features.isna().all(axis=0)]
-    features = features.loc[:, features.nunique(dropna=True) > 1]
+    # Initial training omits empty/constant columns. Retraining retains its
+    # saved feature contract; validation blocks all-empty required columns.
+    if feature_columns is None:
+        features = features.loc[:, ~features.isna().all(axis=0)]
+        features = features.loc[:, features.nunique(dropna=True) > 1]
     if features.shape[1] == 0:
         raise TrainingError("The dataset has no feature columns besides the target")
 
@@ -238,8 +252,30 @@ def _prepare_features(
         if target.nunique() < 2:
             raise TrainingError("Classification requires at least two target classes")
 
+    requested_types = feature_types or {}
     numeric_columns = list(features.select_dtypes(include=[np.number]).columns)
     categorical_columns = [column for column in features.columns if column not in numeric_columns]
+    if feature_columns is not None:
+        numeric_columns = []
+        categorical_columns = []
+        for column in features.columns:
+            expected = requested_types.get(column)
+            if expected == "numeric":
+                original_non_missing = features[column].notna()
+                converted = pd.to_numeric(features[column], errors="coerce")
+                invalid = original_non_missing & converted.isna()
+                if invalid.any():
+                    raise TrainingError(
+                        f"Required numerical feature '{column}' contains values that cannot be converted to numbers"
+                    )
+                features[column] = converted
+                numeric_columns.append(column)
+            elif expected == "categorical":
+                categorical_columns.append(column)
+            elif pd.api.types.is_numeric_dtype(features[column].dtype):
+                numeric_columns.append(column)
+            else:
+                categorical_columns.append(column)
     for column in categorical_columns:
         features[column] = features[column].map(
             lambda value: value if pd.isna(value) else str(value)
@@ -314,6 +350,8 @@ def train_candidate(
     candidate_id: uuid.UUID | str | None = None,
     preprocessing_enabled: bool = False,
     preprocessing_config: dict[str, Any] | None = None,
+    feature_columns: list[str] | None = None,
+    feature_types: dict[str, str] | None = None,
     test_size: float = 0.2,
     random_state: int = 42,
     stage_callback: Any | None = None,
@@ -330,6 +368,8 @@ def train_candidate(
         problem_type,
         preprocessing_enabled,
         config,
+        feature_columns,
+        feature_types,
     )
     if stage_callback:
         stage_callback("data_preparation", time.monotonic() - stage_started)

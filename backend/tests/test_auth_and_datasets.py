@@ -55,6 +55,8 @@ def test_dataset_owner_can_upload_list_detail_download_and_delete(client: TestCl
     assert dataset["row_count"] == 2
     assert dataset["column_count"] == 2
     assert [column["name"] for column in dataset["columns"]] == ["name", "age"]
+    assert dataset["columns"][0]["missing_count"] == 0
+    assert dataset["columns"][0]["unique_count"] == 2
     assert "storage_key" not in dataset and "file_path" not in dataset
 
     listed = client.get("/datasets", headers=headers(token))
@@ -75,6 +77,33 @@ def test_dataset_owner_can_upload_list_detail_download_and_delete(client: TestCl
     assert deleted.status_code == 204
     assert client.get("/datasets", headers=headers(token)).json()["count"] == 0
     assert client.get(f"/datasets/{dataset['id']}", headers=headers(token)).status_code == 404
+
+
+def test_dataset_preview_is_owner_scoped_and_returns_bounded_csv_pages(client: TestClient, register_and_login):
+    token, _ = register_and_login("preview-owner", "preview-owner@example.com")
+    other_token, _ = register_and_login("preview-other", "preview-other@example.com")
+    uploaded = client.post(
+        "/datasets/upload",
+        headers=headers(token),
+        files={"file": ("quoted.csv", b"id,label\n1,first\n2,\"second, value\"\n3,\n4,last\n", "text/csv")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    dataset_id = uploaded.json()["id"]
+
+    first = client.get(f"/datasets/{dataset_id}/preview?offset=0&limit=2", headers=headers(token))
+    assert first.status_code == 200, first.text
+    assert first.json()["filename"] == "quoted.csv"
+    assert first.json()["total_rows"] == 4
+    assert first.json()["rows"] == [["1", "first"], ["2", "second, value"]]
+    assert first.json()["has_more"] is True
+
+    second = client.get(f"/datasets/{dataset_id}/preview?offset=2&limit=2", headers=headers(token))
+    assert second.status_code == 200, second.text
+    assert second.json()["rows"] == [["3", None], ["4", "last"]]
+    assert second.json()["has_more"] is False
+    assert client.get(f"/datasets/{dataset_id}/preview", headers=headers(other_token)).status_code == 404
+    assert client.get(f"/datasets/{dataset_id}/preview?offset=-1", headers=headers(token)).status_code == 422
+    assert client.get(f"/datasets/{dataset_id}/preview?limit=101", headers=headers(token)).status_code == 422
 
 
 def test_dataset_records_and_files_are_isolated_between_users(client: TestClient, register_and_login):
