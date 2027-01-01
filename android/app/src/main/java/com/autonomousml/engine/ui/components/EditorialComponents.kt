@@ -6,6 +6,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
@@ -57,7 +58,7 @@ object EditorialSpace {
     val lg = 24.dp; val xl = 32.dp
 }
 
-enum class EditorialIconKind { Home, Layers, Activity, Bell, Account, ArrowRight, ChevronRight, CheckCircle, Clock, AlertCircle }
+enum class EditorialIconKind { Home, Layers, Activity, Bell, Account, Prediction, ArrowRight, ChevronRight, CheckCircle, Clock, AlertCircle }
 
 data class EditorialNavigationItem(
     val key: String,
@@ -125,27 +126,27 @@ fun MinimalBottomNavigation(
                             verticalArrangement = Arrangement.Center,
                         ) {
                             Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                                EditorialIcon(item.icon, Modifier.size(20.dp), if (selected) Palette.Ink else Palette.SecondaryInk)
+                                EditorialIcon(item.icon, Modifier.size(20.dp), if (selected) Palette.AccentSoft else Palette.SecondaryInk)
                                 if (item.badgeCount > 0) {
                                     Box(
                                         Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-1).dp)
                                             .sizeIn(minWidth = 13.dp, minHeight = 13.dp)
-                                            .clip(CircleShape).background(Palette.Ink)
+                                            .clip(CircleShape).background(Palette.Accent)
                                             .padding(horizontal = 3.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Text(if (item.badgeCount > 9) "9+" else item.badgeCount.toString(), color = Palette.OnPrimary, style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 10.sp), maxLines = 1)
+                                            Text(if (item.badgeCount > 9) "9+" else item.badgeCount.toString(), color = Palette.OnPrimary, style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 10.sp), maxLines = 1)
                                     }
                                 }
                             }
                             Spacer(Modifier.height(4.dp))
-                            Text(item.label, style = MaterialTheme.typography.labelSmall, color = if (selected) Palette.Ink else Palette.SecondaryInk, maxLines = 1, overflow = TextOverflow.Clip)
+                            Text(item.label, style = MaterialTheme.typography.labelSmall, color = if (selected) Palette.AccentSoft else Palette.SecondaryInk, maxLines = 1, overflow = TextOverflow.Clip)
                         }
                     }
                 }
                 Box(
-                    Modifier.align(Alignment.BottomStart).offset { IntOffset(indicatorOffset.roundToPx(), (-4).dp.roundToPx()) }
-                        .width(26.dp).height(2.dp).background(Palette.Ink),
+                        Modifier.align(Alignment.BottomStart).offset { IntOffset(indicatorOffset.roundToPx(), (-4).dp.roundToPx()) }
+                        .width(26.dp).height(2.dp).background(Palette.Accent),
                 )
             }
         }
@@ -182,6 +183,11 @@ fun EditorialIcon(
                     drawCircle(color, radius = 3.3f, center = Offset(12f, 8f), style = stroke)
                     drawPath(path { moveTo(4.5f, 20f); cubicTo(5f, 16.2f, 7.8f, 14.2f, 12f, 14.2f); cubicTo(16.2f, 14.2f, 19f, 16.2f, 19.5f, 20f) }, color, style = stroke)
                 }
+                EditorialIconKind.Prediction -> {
+                    drawCircle(color, radius = 8.5f, center = Offset(12f, 12f), style = stroke)
+                    drawCircle(color, radius = 3f, center = Offset(12f, 12f), style = stroke)
+                    drawPath(path { moveTo(12f, 1.5f); lineTo(12f, 4f); moveTo(12f, 20f); lineTo(12f, 22.5f); moveTo(1.5f, 12f); lineTo(4f, 12f); moveTo(20f, 12f); lineTo(22.5f, 12f) }, color, style = stroke)
+                }
                 EditorialIconKind.ArrowRight -> {
                     drawPath(path { moveTo(3.5f, 12f); lineTo(20f, 12f); moveTo(14f, 6f); lineTo(20f, 12f); lineTo(14f, 18f) }, color, style = stroke)
                 }
@@ -214,7 +220,7 @@ fun EditorialInteractiveSurface(
     containerColor: Color = Palette.Surface,
     borderColor: Color = Palette.Border,
     pressedBackground: Color = Palette.Ink.copy(alpha = 0.04f),
-    shape: Shape = RectangleShape,
+    shape: Shape = RoundedCornerShape(6.dp),
     pressScale: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -256,6 +262,26 @@ fun EditorialScreenHeader(title: String, subtitle: String? = null, trailing: (@C
 }
 
 @Composable
+fun WorkspaceCard(
+    modifier: Modifier = Modifier,
+    borderColor: Color = Palette.Border,
+    containerColor: Color = Palette.Surface,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
+        contentColor = Palette.Ink,
+        border = BorderStroke(1.dp, borderColor),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    }
+}
+
+@Composable
 fun TrainingHistoryControls(hasClearableHistory: Boolean, onClearAll: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -293,7 +319,7 @@ fun PrimaryActionButton(
 ) {
     if (!pressFeedback) {
         Button(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 50.dp).defaultMinSize(minWidth = 48.dp),
-            shape = RectangleShape, colors = ButtonDefaults.buttonColors(containerColor = Palette.Primary, contentColor = Palette.OnPrimary, disabledContainerColor = Palette.Cancelled)) {
+            shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Palette.Primary, contentColor = Palette.OnPrimary, disabledContainerColor = Palette.Cancelled)) {
             PrimaryActionContent(text, endIcon)
         }
     } else {
@@ -318,7 +344,7 @@ fun PrimaryActionButton(
         )
         Button(onClick = onClick, enabled = enabled,
             modifier = modifier.heightIn(min = 50.dp).defaultMinSize(minWidth = 48.dp).graphicsLayer { scaleX = scale; scaleY = scale },
-            shape = RectangleShape,
+            shape = RoundedCornerShape(6.dp),
             colors = ButtonDefaults.buttonColors(containerColor = containerColor, contentColor = Palette.OnPrimary, disabledContainerColor = Palette.Cancelled),
             interactionSource = interactionSource) {
             PrimaryActionContent(text, endIcon, arrowOffset)
@@ -347,7 +373,7 @@ fun SecondaryActionButton(
     pressFeedback: Boolean = false,
 ) {
     if (!pressFeedback) {
-        OutlinedButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 48.dp), shape = RectangleShape,
+        OutlinedButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(6.dp),
             border = ButtonDefaults.outlinedButtonBorder(enabled), colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Ink)) {
             Text(text.uppercase(), style = MaterialTheme.typography.labelMedium)
         }
@@ -361,7 +387,7 @@ fun SecondaryActionButton(
             animationSpec = tween(150, easing = FastOutSlowInEasing),
             label = "secondary-action-background",
         )
-        OutlinedButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 48.dp), shape = RectangleShape,
+        OutlinedButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(6.dp),
             border = ButtonDefaults.outlinedButtonBorder(enabled),
             colors = ButtonDefaults.outlinedButtonColors(containerColor = containerColor, contentColor = Palette.Ink),
             interactionSource = interactionSource) {
@@ -423,23 +449,30 @@ fun SemanticStatus(text: String, status: String) {
         "cancelled", "canceled" -> Palette.Cancelled
         else -> Palette.SecondaryInk
     }
-    Row(Modifier.semantics { contentDescription = "$text, ${status.replace('_', ' ')}" }, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("•", color = color, style = MaterialTheme.typography.titleMedium)
-        Text(text.uppercase(), color = color, style = MaterialTheme.typography.labelSmall)
+    Surface(
+        shape = RoundedCornerShape(100.dp),
+        color = color.copy(alpha = .11f),
+        border = BorderStroke(1.dp, color.copy(alpha = .24f)),
+        modifier = Modifier.semantics { contentDescription = "$text, ${status.replace('_', ' ')}" },
+    ) {
+        Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(5.dp).background(color, CircleShape))
+            Text(text.uppercase(), color = color, style = MaterialTheme.typography.labelSmall)
+        }
     }
 }
 
 @Composable
 fun AutonomousMlLogo(modifier: Modifier = Modifier) {
     Image(
-        painter = painterResource(R.drawable.brand_orbit_black),
+        painter = painterResource(R.drawable.brand_orbit_white),
         contentDescription = "AutonomousML geometric orbital sphere",
         modifier = modifier.semantics { contentDescription = "AutonomousML geometric orbital sphere logo" },
         contentScale = ContentScale.Fit,
     )
 }
 
-@Preview(showBackground = true, backgroundColor = 0xFFF5F5F3)
+@Preview(showBackground = true, backgroundColor = 0xFF09090F)
 @Composable
 private fun EditorialHomePreview() {
     AutonomousMlTheme {

@@ -64,7 +64,7 @@ export const defaultAppearance: ChartAppearance = {
   palette: 'forest',
   singleColor: '#4f8f63',
   categoryColors: {},
-  backgroundColor: '#ffffff',
+  backgroundColor: '#0b0b10',
   title: '',
   subtitle: '',
   xAxisLabel: '',

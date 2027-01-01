@@ -88,8 +88,8 @@ class EditorialLayoutTest {
                 var selected by remember { mutableStateOf("MODELS") }
                 MinimalBottomNavigation(
                     items = listOf(
-                        EditorialNavigationItem("HOME", "HOME", "⌂"),
                         EditorialNavigationItem("MODELS", "MODELS", "▣"),
+                        EditorialNavigationItem("PREDICTION", "PREDICT", "◎"),
                         EditorialNavigationItem("TRAINING", "TRAINING", "◷"),
                         EditorialNavigationItem("ALERTS", "ALERTS", "○"),
                     ),

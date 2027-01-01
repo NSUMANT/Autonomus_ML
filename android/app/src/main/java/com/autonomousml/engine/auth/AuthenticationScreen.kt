@@ -1,6 +1,7 @@
 package com.autonomousml.engine.auth
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,6 +36,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.layout.ContentScale
@@ -56,6 +66,14 @@ fun AuthenticationScreen(
     viewModel: AuthViewModel = viewModel(),
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = Palette.Background) {
+        androidx.compose.foundation.layout.Box(
+            Modifier.fillMaxSize().background(
+                Brush.radialGradient(
+                    colors = listOf(Palette.Accent.copy(alpha = .12f), Palette.Background.copy(alpha = .01f), Palette.Background),
+                    radius = 820f,
+                ),
+            ),
+        ) {
         AuthForm(
                 state = state,
                 onModeChange = viewModel::switchMode,
@@ -63,6 +81,7 @@ fun AuthenticationScreen(
                 onRegister = onRegister,
                 onForgotPassword = onForgotPassword,
             )
+        }
     }
 }
 
@@ -70,18 +89,23 @@ fun AuthenticationScreen(
 fun SessionRecoveryScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit) {
     val connection by BackendConnectionManager.state.collectAsStateWithLifecycle()
     Surface(modifier = Modifier.fillMaxSize(), color = Palette.Background) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            TechnicalLabel("AUTONOMOUSML · CONNECTION")
-            Text("Reconnect to\nyour workspace.", style = MaterialTheme.typography.displaySmall, color = Palette.Ink)
-            Text("${connection.status.name.uppercase()} · ${message}", modifier = Modifier.padding(vertical = 16.dp), color = Palette.Error, style = MaterialTheme.typography.bodyMedium)
-            Button(onClick = onRetry, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(2.dp), colors = ButtonDefaults.buttonColors(containerColor = Palette.Primary)) {
-                Text("RETRY", style = MaterialTheme.typography.labelLarge)
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Palette.Accent.copy(alpha = .1f), Palette.Background), radius = 800f)), contentAlignment = Alignment.Center) {
+            Column(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp).padding(22.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(Palette.Surface)
+                    .border(BorderStroke(1.dp, Palette.Border), RoundedCornerShape(12.dp)).padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(13.dp),
+                horizontalAlignment = Alignment.Start,
+            ) {
+                Image(painterResource(R.drawable.brand_orbit_white), contentDescription = "AutonomousML orbital logo", modifier = Modifier.size(52.dp), contentScale = ContentScale.Fit)
+                TechnicalLabel("AUTONOMOUSML · CONNECTION", color = Palette.AccentSoft)
+                Text("Reconnect to your workspace.", style = MaterialTheme.typography.displaySmall, color = Palette.Ink)
+                Text("${connection.status.name.uppercase()} · $message", color = Palette.Error, style = MaterialTheme.typography.bodyMedium)
+                Button(onClick = onRetry, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(6.dp), colors = ButtonDefaults.buttonColors(containerColor = Palette.Primary)) {
+                    Text("RETRY CONNECTION", style = MaterialTheme.typography.labelLarge)
+                }
+                TextButton(onClick = onSignOut, modifier = Modifier.heightIn(min = 48.dp)) { Text("SIGN IN WITH ANOTHER ACCOUNT", color = Palette.AccentSoft, style = MaterialTheme.typography.labelSmall) }
             }
-            TextButton(onClick = onSignOut, modifier = Modifier.heightIn(min = 48.dp)) { Text("SIGN IN WITH ANOTHER ACCOUNT", color = Palette.DeepGreen, style = MaterialTheme.typography.labelSmall) }
         }
     }
 }
@@ -112,33 +136,66 @@ private fun AuthForm(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Column(Modifier.fillMaxWidth().widthIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Image(
-                painter = painterResource(R.drawable.brand_orbit_black),
-                contentDescription = "AutonomousML orbital logo",
-                modifier = Modifier.size(72.dp),
-                contentScale = ContentScale.Fit,
-            )
-            TechnicalLabel("AUTONOMOUSML · SCIENTIFIC WORKSPACE", color = Palette.Ink)
-            Spacer(Modifier.height(18.dp))
-            Text(if (registering) "Create your\nworkspace." else "Intelligence,\nrefined.", style = MaterialTheme.typography.displayMedium)
-            Text(if (registering) "A shared environment for your models and training." else "Sign in to continue to your model workspace.", style = MaterialTheme.typography.bodyMedium, color = Palette.SecondaryInk)
-            Spacer(Modifier.height(10.dp))
-            val connectionLabel = when (connection.status) {
-                com.autonomousml.engine.data.remote.BackendConnectionStatus.Connected -> "● CONNECTED"
-                com.autonomousml.engine.data.remote.BackendConnectionStatus.Checking -> "○ VERIFYING CONNECTION"
-                com.autonomousml.engine.data.remote.BackendConnectionStatus.Disconnected -> "○ BACKEND UNAVAILABLE"
+        Column(
+            Modifier.fillMaxWidth().widthIn(max = 460.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Palette.Surface)
+                .border(BorderStroke(1.dp, Palette.Border), RoundedCornerShape(12.dp))
+                .padding(horizontal = 22.dp, vertical = 23.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Image(
+                    painter = painterResource(R.drawable.brand_orbit_white),
+                    contentDescription = "AutonomousML orbital logo",
+                    modifier = Modifier.size(48.dp),
+                    contentScale = ContentScale.Fit,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("AUTONOMOUS ML", style = MaterialTheme.typography.titleSmall, color = Palette.Ink)
+                    TechnicalLabel("ENGINEER · WORKSPACE", color = Palette.SecondaryInk)
+                }
             }
-            TechnicalLabel(connectionLabel, color = when (connection.status) {
+            Spacer(Modifier.height(4.dp))
+            AnimatedContent(
+                targetState = registering,
+                transitionSpec = { fadeIn(tween(190)) togetherWith fadeOut(tween(130)) },
+                label = "authentication-mode-heading",
+            ) { isRegistering ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TechnicalLabel(if (isRegistering) "CREATE ACCOUNT / 01" else "SECURE ACCESS / 01", color = Palette.AccentSoft)
+                    Text(if (isRegistering) "Create your workspace." else "Intelligence, refined.", style = MaterialTheme.typography.displaySmall)
+                    Text(
+                        if (isRegistering) "A shared environment for your models and training." else "Sign in to continue to your model workspace.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Palette.SecondaryInk,
+                    )
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+            val connectionLabel = when (connection.status) {
+                com.autonomousml.engine.data.remote.BackendConnectionStatus.Connected -> "CONNECTED"
+                com.autonomousml.engine.data.remote.BackendConnectionStatus.Checking -> "VERIFYING CONNECTION"
+                com.autonomousml.engine.data.remote.BackendConnectionStatus.Disconnected -> "BACKEND UNAVAILABLE"
+            }
+            val connectionColor = when (connection.status) {
                 com.autonomousml.engine.data.remote.BackendConnectionStatus.Connected -> Palette.Success
                 com.autonomousml.engine.data.remote.BackendConnectionStatus.Checking -> Palette.SecondaryInk
                 com.autonomousml.engine.data.remote.BackendConnectionStatus.Disconnected -> Palette.Error
-            })
+            }
+            Surface(shape = RoundedCornerShape(6.dp), color = Palette.SurfaceRaised, border = BorderStroke(1.dp, Palette.Border)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.foundation.layout.Box(Modifier.size(6.dp).background(connectionColor, RoundedCornerShape(50)))
+                    TechnicalLabel(connectionLabel, modifier = Modifier.weight(1f), color = connectionColor)
+                    if (connection.status == com.autonomousml.engine.data.remote.BackendConnectionStatus.Disconnected) {
+                        TextButton(onClick = { connectionScope.launch { BackendConnectionManager.checkConnection() } }, modifier = Modifier.heightIn(min = 40.dp)) {
+                            Text("RETRY", color = Palette.AccentSoft, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
             if (connection.status == com.autonomousml.engine.data.remote.BackendConnectionStatus.Disconnected) {
                 Text(connection.message ?: "Unable to connect to the backend.", color = Palette.Error, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { connectionScope.launch { BackendConnectionManager.checkConnection() } }, modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) {
-                    Text("RETRY CONNECTION", color = Palette.Ink, style = MaterialTheme.typography.labelSmall)
-                }
             }
 
             if (registering) AuthField(value = username, onValueChange = { username = it }, label = "Username")
@@ -157,7 +214,7 @@ private fun AuthForm(
             }
             state.message?.let { InfoMessage(it) }
             Button(onClick = { if (registering) onRegister(username, email, password, confirmPassword) else onSignIn(email, password) },
-                enabled = !state.isLoading, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(2.dp),
+                enabled = !state.isLoading, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(6.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Palette.Primary, contentColor = Palette.OnPrimary)) {
                 if (state.isLoading) CircularProgressIndicator(Modifier.size(20.dp), color = Palette.Surface, strokeWidth = 2.dp)
                 else Text(if (registering) "CREATE ACCOUNT" else "SIGN IN", style = MaterialTheme.typography.labelLarge, color = Palette.OnPrimary)
@@ -190,22 +247,33 @@ private fun AuthField(
             onValueChange = onValueChange,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            shape = RoundedCornerShape(2.dp),
+            shape = RoundedCornerShape(6.dp),
             placeholder = { Text(if (label == "Email address") "you@example.com" else "Enter $label", color = Palette.SecondaryInk) },
             visualTransformation = if (password && !passwordVisible) PasswordVisualTransformation() else VisualTransformation.None,
             trailingIcon = if (password) {
                 { TextButton(onClick = onTogglePassword, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (passwordVisible) "HIDE" else "SHOW", color = Palette.Ink, style = MaterialTheme.typography.labelSmall) } }
             } else null,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Palette.Accent,
+                unfocusedBorderColor = Palette.Border,
+                focusedContainerColor = Palette.Background,
+                unfocusedContainerColor = Palette.Background,
+                focusedTextColor = Palette.Ink,
+                unfocusedTextColor = Palette.Ink,
+                cursorColor = Palette.AccentSoft,
+                focusedLabelColor = Palette.AccentSoft,
+                unfocusedLabelColor = Palette.SecondaryInk,
+            ),
         )
     }
 }
 
 @Composable
 private fun ErrorMessage(message: String) {
-    Text(message, modifier = Modifier.fillMaxWidth().background(Palette.Background).padding(10.dp), color = Palette.Error, style = MaterialTheme.typography.bodySmall)
+    Text(message, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Palette.Error.copy(alpha = .11f)).border(1.dp, Palette.Error.copy(alpha = .24f), RoundedCornerShape(6.dp)).padding(11.dp), color = Palette.Error, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
 private fun InfoMessage(message: String) {
-    Text(message, modifier = Modifier.fillMaxWidth().background(Palette.Background).padding(10.dp), color = Palette.Success, style = MaterialTheme.typography.bodySmall)
+    Text(message, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Palette.Success.copy(alpha = .1f)).border(1.dp, Palette.Success.copy(alpha = .22f), RoundedCornerShape(6.dp)).padding(11.dp), color = Palette.Success, style = MaterialTheme.typography.bodySmall)
 }

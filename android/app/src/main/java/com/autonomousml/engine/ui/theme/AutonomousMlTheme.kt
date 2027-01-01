@@ -3,8 +3,9 @@ package com.autonomousml.engine.ui.theme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -31,12 +32,12 @@ private val Technical = FontFamily(
 )
 
 private val AppTypography = Typography(
-    displayLarge = TextStyle(fontFamily = Editorial, fontWeight = FontWeight.Medium, fontSize = 48.sp, lineHeight = 56.sp, color = Palette.Ink),
-    displayMedium = TextStyle(fontFamily = Editorial, fontWeight = FontWeight.Medium, fontSize = 42.sp, lineHeight = 48.sp, color = Palette.Ink),
-    displaySmall = TextStyle(fontFamily = Editorial, fontWeight = FontWeight.Medium, fontSize = 38.sp, lineHeight = 46.sp, color = Palette.Ink),
-    headlineLarge = TextStyle(fontFamily = Editorial, fontWeight = FontWeight.Medium, fontSize = 32.sp, lineHeight = 40.sp, color = Palette.Ink),
-    headlineMedium = TextStyle(fontFamily = Editorial, fontWeight = FontWeight.Medium, fontSize = 28.sp, lineHeight = 36.sp, color = Palette.Ink),
-    headlineSmall = TextStyle(fontFamily = Editorial, fontWeight = FontWeight.Medium, fontSize = 25.sp, lineHeight = 33.sp, color = Palette.Ink),
+    displayLarge = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 42.sp, lineHeight = 48.sp, color = Palette.Ink, letterSpacing = (-1.2).sp),
+    displayMedium = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 36.sp, lineHeight = 42.sp, color = Palette.Ink, letterSpacing = (-1.1).sp),
+    displaySmall = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 30.sp, lineHeight = 36.sp, color = Palette.Ink, letterSpacing = (-0.8).sp),
+    headlineLarge = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 28.sp, lineHeight = 34.sp, color = Palette.Ink, letterSpacing = (-0.7).sp),
+    headlineMedium = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, lineHeight = 30.sp, color = Palette.Ink, letterSpacing = (-0.5).sp),
+    headlineSmall = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp, color = Palette.Ink, letterSpacing = (-0.3).sp),
     titleLarge = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 19.sp, lineHeight = 25.sp, color = Palette.Ink),
     titleMedium = TextStyle(fontFamily = Sans, fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 22.sp, color = Palette.Ink),
     titleSmall = TextStyle(fontFamily = Sans, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp, color = Palette.Ink),
@@ -48,7 +49,7 @@ private val AppTypography = Typography(
     labelSmall = TextStyle(fontFamily = Technical, fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.25.sp, color = Palette.SecondaryInk),
 )
 
-private val LightColors = lightColorScheme(
+private val DarkColors = darkColorScheme(
     primary = Palette.Primary,
     onPrimary = Palette.OnPrimary,
     secondary = Palette.Success,
@@ -58,13 +59,17 @@ private val LightColors = lightColorScheme(
     onSurface = Palette.Ink,
     outline = Palette.Border,
     error = Palette.Error,
+    surfaceVariant = Palette.SurfaceRaised,
+    onSurfaceVariant = Palette.SecondaryInk,
+    primaryContainer = Color(0xFF251B3D),
+    onPrimaryContainer = Color(0xFFE6DEFF),
 )
 
 @Composable
 fun AutonomousMlTheme(content: @Composable () -> Unit) {
-    val flatShapes = Shapes(
-        extraSmall = RoundedCornerShape(2.dp), small = RoundedCornerShape(2.dp),
-        medium = RoundedCornerShape(3.dp), large = RoundedCornerShape(3.dp), extraLarge = RoundedCornerShape(4.dp),
+    val workspaceShapes = Shapes(
+        extraSmall = RoundedCornerShape(4.dp), small = RoundedCornerShape(6.dp),
+        medium = RoundedCornerShape(8.dp), large = RoundedCornerShape(10.dp), extraLarge = RoundedCornerShape(12.dp),
     )
-    MaterialTheme(colorScheme = LightColors, typography = AppTypography, shapes = flatShapes, content = content)
+    MaterialTheme(colorScheme = DarkColors, typography = AppTypography, shapes = workspaceShapes, content = content)
 }

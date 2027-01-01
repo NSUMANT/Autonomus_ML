@@ -55,10 +55,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         BackendConnectionManager.initialize(applicationContext)
-        val systemBarSurface = Color.rgb(250, 250, 248)
+        val systemBarSurface = Color.rgb(9, 9, 15)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(systemBarSurface, systemBarSurface),
-            navigationBarStyle = SystemBarStyle.light(systemBarSurface, systemBarSurface),
+            statusBarStyle = SystemBarStyle.dark(systemBarSurface),
+            navigationBarStyle = SystemBarStyle.dark(systemBarSurface),
         )
         trainingJobId = intent.getStringExtra(EXTRA_TRAINING_JOB_ID)
         notificationId = intent.getStringExtra(EXTRA_NOTIFICATION_ID)

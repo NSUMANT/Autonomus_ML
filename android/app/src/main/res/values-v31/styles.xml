@@ -1,10 +1,10 @@
 <resources>
-    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#FAFAF8</item>
-        <item name="android:navigationBarColor">#FAFAF8</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#09090F</item>
+        <item name="android:navigationBarColor">#09090F</item>
         <item name="android:windowSplashScreenBackground">@color/brand_splash_background</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/brand_orbit_black</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/brand_orbit_white</item>
     </style>
 </resources>
