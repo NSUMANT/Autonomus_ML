@@ -44,6 +44,7 @@ export type VisualizationRequest = {
   x_column?: string | null
   y_column?: string | null
   group_column?: string | null
+  color_column?: string | null
   columns?: string[]
   aggregation?: 'count' | 'sum' | 'mean' | 'min' | 'max'
   sort?: 'none' | 'category_asc' | 'category_desc' | 'value_asc' | 'value_desc' | 'x_asc' | 'x_desc'
@@ -53,7 +54,7 @@ export type VisualizationRequest = {
   correlation?: 'pearson' | 'spearman'
 }
 export type VisualizationBin = { start: number; end: number; count: number; label: string }
-export type VisualizationPoint = { x: number | string; y: number; group?: string }
+export type VisualizationPoint = { x: number | string; y: number; group?: string; color_value?: number }
 export type VisualizationBoxGroup = {
   label: string
   count: number
@@ -68,6 +69,7 @@ export type VisualizationBoxGroup = {
 export type VisualizationData = {
   labels?: string[]
   values?: number[]
+  series?: { name: string; values: number[] }[]
   percentages?: number[]
   bins?: VisualizationBin[]
   points?: VisualizationPoint[]
@@ -79,6 +81,7 @@ export type VisualizationData = {
   x_label?: string
   y_label?: string
   group_label?: string | null
+  color_label?: string | null
   feature?: string
   aggregation?: string
   sort?: string

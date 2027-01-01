@@ -18,11 +18,15 @@ import {
   chartTypeOptions,
   defaultConfig,
   formatNumber,
+  chartPalettes,
+  defaultAppearance,
   lineSortOptions,
   numericColumns,
   numericOrDateColumns,
+  suggestedCategoryColor,
   validateConfig,
   type ChartConfig,
+  type ChartAppearance,
 } from './visualization'
 
 type DatasetOption = {
@@ -98,6 +102,127 @@ function fieldErrorMessage(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback
 }
 
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+function buildExportSvg(svg: SVGSVGElement, title: string, subtitle: string, appearance: ChartAppearance, legendItems: { label: string; color: string }[]) {
+  const clone = svg.cloneNode(true) as SVGSVGElement
+  const namespace = 'http://www.w3.org/2000/svg'
+  const viewBox = svg.viewBox.baseVal
+  const width = viewBox.width || svg.getBoundingClientRect().width || 900
+  const height = viewBox.height || svg.getBoundingClientRect().height || 390
+  clone.setAttribute('xmlns', namespace)
+  clone.setAttribute('width', String(width))
+  const exportHeight = height + 64 + (legendItems.length ? 28 : 0)
+  clone.setAttribute('height', String(exportHeight))
+  clone.setAttribute('viewBox', `0 0 ${width} ${exportHeight}`)
+  clone.style.fontFamily = 'Arial, sans-serif'
+  const background = document.createElementNS(namespace, 'rect')
+  background.setAttribute('width', String(width))
+  background.setAttribute('height', String(exportHeight))
+  background.setAttribute('fill', appearance.backgroundColor)
+  clone.appendChild(background)
+  const content = document.createElementNS(namespace, 'g')
+  content.setAttribute('transform', 'translate(0 64)')
+  while (clone.firstChild) content.appendChild(clone.firstChild)
+  const heading = document.createElementNS(namespace, 'text')
+  heading.setAttribute('x', '18')
+  heading.setAttribute('y', String(appearance.titleSize + 4))
+  heading.setAttribute('fill', '#26332a')
+  heading.setAttribute('font-size', String(appearance.titleSize))
+  heading.setAttribute('font-family', 'Georgia, serif')
+  heading.textContent = title
+  clone.appendChild(heading)
+  if (subtitle) {
+    const subheading = document.createElementNS(namespace, 'text')
+    subheading.setAttribute('x', '18')
+    subheading.setAttribute('y', '47')
+    subheading.setAttribute('fill', '#758078')
+    subheading.setAttribute('font-size', '11')
+    subheading.setAttribute('font-family', 'Arial, sans-serif')
+    subheading.textContent = subtitle
+    clone.appendChild(subheading)
+  }
+  if (legendItems.length) {
+    const legend = document.createElementNS(namespace, 'g')
+    legend.setAttribute('transform', `translate(18 ${height + 82})`)
+    let x = 0
+    for (const item of legendItems) {
+      const dot = document.createElementNS(namespace, 'circle')
+      dot.setAttribute('cx', String(x + 4))
+      dot.setAttribute('cy', '-3')
+      dot.setAttribute('r', '4')
+      dot.setAttribute('fill', item.color)
+      legend.appendChild(dot)
+      const label = document.createElementNS(namespace, 'text')
+      label.setAttribute('x', String(x + 12))
+      label.setAttribute('y', '0')
+      label.setAttribute('fill', '#657168')
+      label.setAttribute('font-size', '9')
+      label.textContent = item.label
+      legend.appendChild(label)
+      x += Math.min(160, item.label.length * 6 + 30)
+      if (x > width - 100) break
+    }
+    clone.appendChild(legend)
+  }
+  clone.appendChild(content)
+  return { element: clone, width, height: height + 64 }
+}
+
+function buildHeatmapSvg(result: VisualizationResult, backgroundColor: string) {
+  const namespace = 'http://www.w3.org/2000/svg'
+  const columns = result.data.columns ?? []
+  const matrix = result.data.matrix ?? []
+  const cell = 64
+  const left = 132
+  const top = 72
+  const width = left + Math.max(columns.length, 1) * cell + 20
+  const height = top + Math.max(matrix.length, 1) * 48 + 24
+  const svg = document.createElementNS(namespace, 'svg')
+  svg.setAttribute('xmlns', namespace)
+  svg.setAttribute('width', String(width))
+  svg.setAttribute('height', String(height))
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`)
+  svg.style.fontFamily = 'monospace, sans-serif'
+  const rect = (x: number, y: number, w: number, h: number, fill: string, radius = 4) => {
+    const item = document.createElementNS(namespace, 'rect')
+    item.setAttribute('x', String(x)); item.setAttribute('y', String(y)); item.setAttribute('width', String(w)); item.setAttribute('height', String(h)); item.setAttribute('rx', String(radius)); item.setAttribute('fill', fill)
+    svg.appendChild(item)
+  }
+  const text = (x: number, y: number, value: string, fill: string, anchor: 'start' | 'middle' | 'end' = 'middle') => {
+    const item = document.createElementNS(namespace, 'text')
+    item.setAttribute('x', String(x)); item.setAttribute('y', String(y)); item.setAttribute('text-anchor', anchor); item.setAttribute('fill', fill); item.setAttribute('font-size', '10')
+    item.textContent = value
+    svg.appendChild(item)
+  }
+  rect(0, 0, width, height, backgroundColor, 0)
+  text(left / 2, 24, 'Feature', '#737d75')
+  columns.forEach((column, index) => text(left + index * cell + cell / 2, 24, column.length > 13 ? `${column.slice(0, 12)}…` : column, '#737d75'))
+  matrix.forEach((row, rowIndex) => {
+    text(left - 10, top + rowIndex * 48 + 25, columns[rowIndex] ?? '', '#606d64', 'end')
+    row.forEach((value, columnIndex) => {
+      let fill = '#f3f5f2'
+      let labelColor = '#879188'
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        const strength = Math.min(1, Math.abs(value))
+        const rgb = value >= 0 ? '63,117,76' : '169,75,67'
+        fill = `rgba(${rgb},${value >= 0 ? 0.12 + strength * 0.78 : 0.10 + strength * 0.68})`
+        labelColor = strength > 0.55 ? '#ffffff' : value >= 0 ? '#2f4d38' : '#6f3630'
+      }
+      rect(left + columnIndex * cell, top + rowIndex * 48, cell - 3, 42, fill)
+      text(left + columnIndex * cell + (cell - 3) / 2, top + rowIndex * 48 + 25, value === null ? '—' : Number(value).toFixed(2), labelColor)
+    })
+  })
+  return svg
+}
+
 export function VisualizationPage({
   datasets,
   datasetState,
@@ -119,8 +244,11 @@ export function VisualizationPage({
   const [columnsLoading, setColumnsLoading] = useState(false)
   const [columnsError, setColumnsError] = useState('')
   const [result, setResult] = useState<VisualizationResult | null>(null)
+  const [appearance, setAppearance] = useState<ChartAppearance>(() => ({ ...defaultAppearance }))
   const [chartLoading, setChartLoading] = useState(false)
   const [chartError, setChartError] = useState('')
+  const [exportError, setExportError] = useState('')
+  const chartExportRef = useRef<HTMLDivElement>(null)
   const [autoUpdate, setAutoUpdate] = useState(false)
   const requestIdRef = useRef(0)
   const lastRunKeyRef = useRef('')
@@ -160,6 +288,19 @@ export function VisualizationPage({
     : versionId
       ? 'Version unavailable'
       : 'Original CSV'
+  const colorCategories = chartType === 'bar' && result?.data.series?.length
+    ? result.data.series.map((series) => series.name)
+    : chartType === 'bar' || chartType === 'pie'
+      ? result?.data.labels ?? []
+    : chartType === 'line'
+      ? ((result?.data.groups ?? []).filter((group): group is string => typeof group === 'string').length
+        ? (result?.data.groups ?? []).filter((group): group is string => typeof group === 'string')
+        : result?.data.y_label ? [result.data.y_label] : [])
+      : chartType === 'scatter'
+      ? (result?.data.groups ?? []).filter((group): group is string => typeof group === 'string')
+      : chartType === 'histogram'
+        ? (result?.data.bins ?? []).map((bin) => bin.label)
+        : []
 
   useEffect(() => {
     // A stored dataset selection is only valid while that dataset still exists.
@@ -333,6 +474,61 @@ export function VisualizationPage({
     setConfig((current) => ({ ...current, ...patch }))
   }
 
+  function updateAppearance(patch: Partial<ChartAppearance>) {
+    setAppearance((current) => ({ ...current, ...patch }))
+  }
+
+  async function exportChart(format: 'svg' | 'png') {
+    let svg = chartExportRef.current?.querySelector('svg') ?? null
+    if (!svg && result?.chart_type === 'heatmap') svg = buildHeatmapSvg(result, appearance.backgroundColor)
+    if (!svg || !result) {
+      setExportError('This chart type does not expose an SVG preview for export.')
+      return
+    }
+    setExportError('')
+    const title = appearance.title.trim() || result.title
+    const exportCategories = result.data.series?.length
+      ? result.data.series.map((series) => series.name)
+      : (result.data.labels ?? []).filter((label) => !appearance.categoryFilter || label.toLocaleLowerCase().includes(appearance.categoryFilter.toLocaleLowerCase()))
+    const legendItems = result.chart_type === 'bar' && appearance.showLegend && (Boolean(result.data.series?.length) || appearance.colorMode !== 'single')
+      ? exportCategories.slice(0, appearance.categoryLimit).map((label, index) => ({
+        label,
+        color: appearance.categoryColors[label] ?? suggestedCategoryColor(label, index, appearance.palette),
+      }))
+      : []
+    const { element, width, height } = buildExportSvg(svg, title, appearance.subtitle.trim(), appearance, legendItems)
+    const serialized = new XMLSerializer().serializeToString(element)
+    if (format === 'svg') {
+      saveBlob(new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' }), 'autonomous-ml-visualization.svg')
+      return
+    }
+    const url = URL.createObjectURL(new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' }))
+    try {
+      const image = new Image()
+      image.src = url
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve()
+        image.onerror = () => reject(new Error('Could not render the chart for PNG export.'))
+      })
+      const scale = 2
+      const canvas = document.createElement('canvas')
+      canvas.width = width * scale
+      canvas.height = height * scale
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('PNG export is unavailable in this browser.')
+      context.scale(scale, scale)
+      context.fillStyle = appearance.backgroundColor
+      context.fillRect(0, 0, width, height)
+      context.drawImage(image, 0, 0, width, height)
+      const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((value) => value ? resolve(value) : reject(new Error('Could not create PNG export.')), 'image/png'))
+      saveBlob(blob, 'autonomous-ml-visualization.png')
+    } catch (reason) {
+      setExportError(fieldErrorMessage(reason, 'Could not export this chart.'))
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  }
+
   function resetConfiguration() {
     requestIdRef.current += 1
     setConfig(defaultConfig(chartType, columnsInfo))
@@ -499,6 +695,8 @@ export function VisualizationPage({
                       onChange={(value) => updateConfig({ sort: value as ChartConfig['sort'] })}
                       options={barSortOptions.map((option) => ({ value: option.value, label: option.label }))}
                     />
+                    {chartType === 'bar' && <SelectField label="Group by (optional)" value={config.groupColumn} onChange={(value) => updateConfig({ groupColumn: value })} options={columnOptions(categories.filter((column) => column.name !== config.xColumn && column.name !== config.yColumn), 'Single series')}/>}
+                    {chartType === 'bar' && config.groupColumn && <SelectField label="Bar layout" value={appearance.barLayout} onChange={(value) => updateAppearance({ barLayout: value as ChartAppearance['barLayout'] })} options={[{ value: 'grouped', label: 'Grouped' }, { value: 'stacked', label: 'Stacked' }]}/>}
                     {!config.yColumn && <p className="config-note">No value column selected: this chart counts rows in each category.</p>}
                     {chartType === 'pie' && <p className="config-note">Pie values must be non-negative. More than 12 categories are limited for readability.</p>}
                   </>
@@ -535,13 +733,10 @@ export function VisualizationPage({
                     <SelectField label="X-axis" value={config.xColumn} onChange={(value) => updateConfig({ xColumn: value })} options={columnOptions(numeric, 'Select a numerical column')} />
                     <SelectField label="Y-axis" value={config.yColumn} onChange={(value) => updateConfig({ yColumn: value })} options={columnOptions(numeric, 'Select a numerical column')} />
                     <SelectField label="Color / grouping (optional)" value={config.groupColumn} onChange={(value) => updateConfig({ groupColumn: value })} options={columnOptions(categories, 'No grouping')} />
+                    <SelectField label="Color by numerical value (optional)" value={config.colorColumn} onChange={(value) => updateConfig({ colorColumn: value })} options={columnOptions(numeric.filter((column) => column.name !== config.xColumn && column.name !== config.yColumn), 'Use category colours')} />
                     <label className="form-field">
                       Point opacity <span className="field-inline-value">{config.opacity.toFixed(2)}</span>
                       <input type="range" min={0.1} max={1} step={0.05} value={config.opacity} onChange={(event) => updateConfig({ opacity: Number(event.target.value) })} />
-                    </label>
-                    <label className="form-field">
-                      Point size <span className="field-inline-value">{config.pointSize}</span>
-                      <input type="range" min={2} max={15} step={1} value={config.pointSize} onChange={(event) => updateConfig({ pointSize: Number(event.target.value) })} />
                     </label>
                   </>
                 ) : null}
@@ -550,6 +745,7 @@ export function VisualizationPage({
                   <>
                     <SelectField label="X-axis" value={config.xColumn} onChange={(value) => updateConfig({ xColumn: value })} options={columnOptions(numericOrDate, 'Select a numerical or date/time column')} />
                     <SelectField label="Y-axis" value={config.yColumn} onChange={(value) => updateConfig({ yColumn: value })} options={columnOptions(numeric, 'Select a numerical column')} />
+                    <SelectField label="Series / group by (optional)" value={config.groupColumn} onChange={(value) => updateConfig({ groupColumn: value })} options={columnOptions(categories.filter((column) => column.name !== config.xColumn && column.name !== config.yColumn), 'Single series')} />
                     <SelectField
                       label="Aggregation"
                       value={config.aggregation}
@@ -616,6 +812,85 @@ export function VisualizationPage({
                   </button>
                 </div>
                 {result && autoUpdate && <p className="config-note">Chart updates automatically when this configuration changes.</p>}
+                <div className="viz-panel-divider" />
+                <details className="viz-settings-section" open>
+                  <summary>Colour customization</summary>
+                  <div className="viz-settings-body">
+                    {chartType === 'line' && <label className="form-field">Series colour<span className="viz-color-inputs"><input aria-label="Choose line colour" type="color" value={appearance.singleColor} onChange={(event) => updateAppearance({ singleColor: event.target.value })}/><input aria-label="Line colour HEX value" className="form-input" value={appearance.singleColor} pattern="^#[0-9A-Fa-f]{6}$" onChange={(event) => updateAppearance({ singleColor: event.target.value })}/></span></label>}
+                    {(chartType === 'bar' || chartType === 'pie' || chartType === 'histogram' || chartType === 'line' || (chartType === 'scatter' && !config.colorColumn)) && (
+                      <SelectField
+                        label="Colour mode"
+                        value={appearance.colorMode}
+                        onChange={(value) => updateAppearance({ colorMode: value as ChartAppearance['colorMode'] })}
+                        options={[
+                          { value: 'single', label: 'Single colour' },
+                          { value: 'palette', label: 'Automatic palette' },
+                          { value: 'individual', label: chartType === 'pie' ? 'Individual slice colours' : 'Individual category colours' },
+                        ]}
+                      />
+                    )}
+                    {appearance.colorMode === 'single' && !(chartType === 'scatter' && config.colorColumn) && (
+                      <label className="form-field">{chartType === 'line' ? 'Series colour' : 'Chart colour'}
+                        <span className="viz-color-inputs"><input aria-label="Choose chart colour" type="color" value={appearance.singleColor} onChange={(event) => updateAppearance({ singleColor: event.target.value })}/><input aria-label="Chart colour HEX value" className="form-input" value={appearance.singleColor} pattern="^#[0-9A-Fa-f]{6}$" onChange={(event) => updateAppearance({ singleColor: event.target.value })}/></span>
+                      </label>
+                    )}
+                    {(appearance.colorMode !== 'single' || (chartType === 'scatter' && Boolean(config.colorColumn))) && (chartType === 'bar' || chartType === 'pie' || chartType === 'scatter' || chartType === 'histogram' || chartType === 'line') && (
+                      <SelectField label="Palette" value={appearance.palette} onChange={(value) => updateAppearance({ palette: value })} options={chartPalettes.map((palette) => ({ value: palette.id, label: palette.label }))}/>
+                    )}
+                    {appearance.colorMode === 'individual' && colorCategories.length > 0 && (
+                      <div className="viz-category-colors">
+                        <div className="viz-colors-heading"><span>Category colours</span><button type="button" className="text-action" onClick={() => updateAppearance({ categoryColors: {} })}>Reset colours</button></div>
+                        {colorCategories.map((category, index) => (
+                          <label className="viz-category-color" key={`${category}-${index}`}><span title={category}>{category}</span><input aria-label={`Colour for ${category}`} type="color" value={appearance.categoryColors[category] ?? suggestedCategoryColor(category, index, appearance.palette)} onChange={(event) => updateAppearance({ categoryColors: { ...appearance.categoryColors, [category]: event.target.value } })}/></label>
+                        ))}
+                        {!colorCategories.length && <p className="config-note">Generate a chart to load its actual categories.</p>}
+                      </div>
+                    )}
+                    {chartType === 'scatter' && <p className="config-note">Scatter colours follow the selected category grouping. Un-grouped points use the single colour.</p>}
+                    {chartType === 'scatter' && config.colorColumn && <p className="config-note">Points use a continuous colour scale from {config.colorColumn}; missing colour values remain neutral.</p>}
+                    {(chartType === 'bar' || chartType === 'pie') && <label className="form-field">{chartType === 'pie' ? 'Slice border colour' : 'Bar border colour'}<input type="color" value={appearance.barBorderColor} onChange={(event) => updateAppearance({ barBorderColor: event.target.value })}/></label>}
+                    {chartType === 'pie' && <label className="form-field">Donut hole <span className="field-inline-value">{appearance.donutSize}%</span><input type="range" min={0} max={58} value={appearance.donutSize} onChange={(event) => updateAppearance({ donutSize: Number(event.target.value) })}/></label>}
+                  </div>
+                </details>
+
+                <details className="viz-settings-section" open>
+                  <summary>Chart appearance</summary>
+                  <div className="viz-settings-body">
+                    <label className="form-field">Chart title<input className="form-input" value={appearance.title} placeholder={result?.title ?? 'Enter a title'} onChange={(event) => updateAppearance({ title: event.target.value })}/></label>
+                    <label className="form-field">Subtitle<input className="form-input" value={appearance.subtitle} placeholder="Optional context" onChange={(event) => updateAppearance({ subtitle: event.target.value })}/></label>
+                    {['bar', 'histogram', 'scatter', 'line'].includes(chartType) && <div className="viz-control-grid">
+                      <label className="form-field">X-axis label<input className="form-input" value={appearance.xAxisLabel} placeholder={result?.data.x_label ?? 'X-axis'} onChange={(event) => updateAppearance({ xAxisLabel: event.target.value })}/></label>
+                      <label className="form-field">Y-axis label<input className="form-input" value={appearance.yAxisLabel} placeholder={result?.data.y_label ?? 'Y-axis'} onChange={(event) => updateAppearance({ yAxisLabel: event.target.value })}/></label>
+                    </div>}
+                    <label className="form-field">Chart background<input type="color" value={appearance.backgroundColor} onChange={(event) => updateAppearance({ backgroundColor: event.target.value })}/></label>
+                    <label className="form-field">Title size <span className="field-inline-value">{appearance.titleSize}px</span><input type="range" min={16} max={36} value={appearance.titleSize} onChange={(event) => updateAppearance({ titleSize: Number(event.target.value) })}/></label>
+                    <div className="viz-toggle-grid">
+                      {['bar', 'histogram', 'scatter', 'line'].includes(chartType) && <label><input type="checkbox" checked={appearance.showAxisLabels} onChange={(event) => updateAppearance({ showAxisLabels: event.target.checked })}/> Axis labels</label>}
+                      {['bar', 'histogram', 'scatter', 'line'].includes(chartType) && <label><input type="checkbox" checked={appearance.showGrid} onChange={(event) => updateAppearance({ showGrid: event.target.checked })}/> Grid lines</label>}
+                      {['bar', 'pie', 'scatter', 'line'].includes(chartType) && <label><input type="checkbox" checked={appearance.showLegend} onChange={(event) => updateAppearance({ showLegend: event.target.checked })}/> Legend</label>}
+                      {['bar', 'pie'].includes(chartType) && <label><input type="checkbox" checked={appearance.showDataLabels} onChange={(event) => updateAppearance({ showDataLabels: event.target.checked })}/> Data labels</label>}
+                      {['bar', 'pie', 'scatter', 'line', 'histogram'].includes(chartType) && <label><input type="checkbox" checked={appearance.showTooltip} onChange={(event) => updateAppearance({ showTooltip: event.target.checked })}/> Tooltips</label>}
+                      {chartType === 'line' && <label><input type="checkbox" checked={appearance.showMarkers} onChange={(event) => updateAppearance({ showMarkers: event.target.checked })}/> Markers</label>}
+                    </div>
+                    {appearance.showLegend && (chartType === 'bar' || chartType === 'pie' || chartType === 'scatter' || chartType === 'line') && <SelectField label="Legend position" value={appearance.legendPosition} onChange={(value) => updateAppearance({ legendPosition: value as ChartAppearance['legendPosition'] })} options={[{ value: 'top', label: 'Top' }, { value: 'bottom', label: 'Bottom' }, { value: 'right', label: 'Right' }]}/>}
+                    {chartType === 'bar' && <label className="form-field">Bar spacing <span className="field-inline-value">{appearance.barGap}%</span><input type="range" min={5} max={55} value={appearance.barGap} onChange={(event) => updateAppearance({ barGap: Number(event.target.value) })}/></label>}
+                    {chartType === 'line' && <label className="form-field">Line thickness <span className="field-inline-value">{appearance.lineWidth.toFixed(1)}px</span><input type="range" min={1} max={6} step={0.5} value={appearance.lineWidth} onChange={(event) => updateAppearance({ lineWidth: Number(event.target.value) })}/></label>}
+                    {(chartType === 'scatter' || chartType === 'line') && <label className="form-field">Marker size <span className="field-inline-value">{appearance.markerSize}px</span><input type="range" min={1} max={10} value={appearance.markerSize} onChange={(event) => updateAppearance({ markerSize: Number(event.target.value) })}/></label>}
+                    {chartType !== 'box' && chartType !== 'heatmap' && <label className="form-field">Preview height <span className="field-inline-value">{appearance.chartHeight}px</span><input type="range" min={300} max={620} step={10} value={appearance.chartHeight} onChange={(event) => updateAppearance({ chartHeight: Number(event.target.value) })}/></label>}
+                  </div>
+                </details>
+
+                <details className="viz-settings-section">
+                  <summary>Data controls</summary>
+                  <div className="viz-settings-body">
+                    {['bar', 'pie', 'histogram', 'scatter', 'line'].includes(chartType) ? <>
+                      <label className="form-field">Filter categories or labels<input className="form-input" value={appearance.categoryFilter} placeholder="Show all" onChange={(event) => updateAppearance({ categoryFilter: event.target.value })}/></label>
+                      <label className="form-field">Maximum displayed items<input className="form-input" type="number" min={1} max={100} value={appearance.categoryLimit} onChange={(event) => updateAppearance({ categoryLimit: Math.max(1, Math.min(100, Number(event.target.value) || 1)) })}/></label>
+                      <p className="config-note">Filters only affect this chart preview. For grouped charts, the item limit applies to displayed categories or series; source data is unchanged.</p>
+                    </> : <p className="config-note">This chart uses the selected columns without additional category filtering.</p>}
+                  </div>
+                </details>
+                {exportError && <div className="inline-alert" role="alert">{exportError}</div>}
               </>
             )}
           </section>
@@ -623,16 +898,19 @@ export function VisualizationPage({
           <section className="workspace-panel chart-workspace">
             <div className="panel-title">
               <div>
-                <h2>{result?.title ?? 'Visualization'}</h2>
-                <p>{result ? `${columnsInfo?.dataset_name ?? dataset?.name ?? 'Dataset'} · ${chartLabel}` : 'Your configured chart will appear here.'}</p>
+                <h2 className="viz-preview-title" style={{ fontSize: `${appearance.titleSize}px` }}>{appearance.title.trim() || result?.title || 'Visualization'}</h2>
+                <p>{appearance.subtitle || (result ? `${columnsInfo?.dataset_name ?? dataset?.name ?? 'Dataset'} · ${chartLabel}` : 'Your configured chart will appear here.')}</p>
               </div>
-              <span className={`status-pill ${chartLoading ? 'status-pill-loading' : ''}`}>
-                {chartLoading ? 'Updating…' : result ? `${formatNumber(result.summary.rows_used)} rows used` : 'Ready'}
-              </span>
+              <div className="viz-preview-actions">
+                <span className={`status-pill ${chartLoading ? 'status-pill-loading' : ''}`}>
+                  {chartLoading ? 'Updating…' : result ? `${formatNumber(result.summary.rows_used)} rows used` : 'Ready'}
+                </span>
+                {result && <div className="viz-export-actions"><button type="button" className="secondary-button" onClick={() => void exportChart('png')}>Export PNG</button><button type="button" className="secondary-button" onClick={() => void exportChart('svg')}>Export SVG</button></div>}
+              </div>
             </div>
             {chartLoading && <div className="chart-loading" role="status">Computing visualization from your dataset…</div>}
             {chartError && !chartLoading && <div className="inline-alert" role="alert">{chartError}</div>}
-            {result && !chartLoading ? <ChartRenderer result={result} /> : null}
+            {result && !chartLoading ? <div ref={chartExportRef}><ChartRenderer result={result} appearance={appearance} /></div> : null}
             {!result && !chartLoading && !chartError && (
               <div className="chart-empty">
                 <span className="chart-empty-icon" aria-hidden="true">▥</span>

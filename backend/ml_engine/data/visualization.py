@@ -284,6 +284,79 @@ def _aggregate_categories(
     return items, missing_values, omitted
 
 
+def _aggregate_grouped_categories(
+    frame: pd.DataFrame,
+    x_column: str,
+    y_column: str | None,
+    group_column: str,
+    aggregation: str,
+    sort: str,
+    warnings: list[str],
+) -> tuple[list[str], list[dict[str, Any]], list[float], int, int]:
+    working = pd.DataFrame({
+        "label": frame[x_column].map(_category_text),
+        "group": frame[group_column].map(_category_text),
+    })
+    missing_values = 0
+    if y_column is None:
+        if aggregation != "count":
+            raise VisualizationConfigError("Select a numerical value column to use this aggregation.")
+        working["value"] = 1.0
+        grouped = working.groupby(["label", "group"], sort=False, dropna=False)["value"].size()
+    else:
+        values = _finite_numeric(frame[y_column])
+        missing_values = int(values.isna().sum())
+        working["value"] = values
+        if aggregation == "count":
+            grouped = working.groupby(["label", "group"], sort=False, dropna=False)["value"].count()
+        elif aggregation == "sum":
+            grouped = working.groupby(["label", "group"], sort=False, dropna=False)["value"].sum(min_count=1)
+        else:
+            grouped = working.groupby(["label", "group"], sort=False, dropna=False)["value"].agg(aggregation)
+
+    group_counts = working.groupby("group", sort=False, dropna=False)["label"].count()
+    group_names = list(group_counts.index)
+    if len(group_names) > MAX_SCATTER_GROUPS:
+        keep = set(group_counts.sort_values(ascending=False, kind="stable").head(MAX_SCATTER_GROUPS - 1).index)
+        working.loc[~working["group"].isin(keep), "group"] = "Other"
+        group_names = [str(name) for name in keep] + ["Other"]
+        warnings.append(f"Showing {MAX_SCATTER_GROUPS - 1} groups; additional groups were combined into Other.")
+        if y_column is None or aggregation in {"count", "sum"}:
+            # Recompute after grouping rare values so their totals are combined accurately.
+            if y_column is None:
+                working["value"] = 1.0
+                grouped = working.groupby(["label", "group"], sort=False, dropna=False)["value"].size()
+            else:
+                working["value"] = _finite_numeric(frame[y_column])
+                if aggregation == "count":
+                    grouped = working.groupby(["label", "group"], sort=False, dropna=False)["value"].count()
+                else:
+                    grouped = working.groupby(["label", "group"], sort=False, dropna=False)["value"].sum(min_count=1)
+        else:
+            warnings.append("Rare groups are combined as Other before calculating the selected aggregation.")
+            working["value"] = _finite_numeric(frame[y_column])
+            grouped = working.groupby(["label", "group"], sort=False, dropna=False)["value"].agg(aggregation)
+
+    pairs: dict[tuple[str, str], float] = {}
+    for (label, group), value in grouped.items():
+        number = _as_float(value)
+        if number is not None:
+            pairs[(str(label), str(group))] = number
+    category_totals: dict[str, float] = {}
+    for (label, _group), value in pairs.items():
+        category_totals[label] = category_totals.get(label, 0.0) + value
+    category_items = [(label, value) for label, value in category_totals.items()]
+    if len(category_items) > MAX_CATEGORIES:
+        category_items = sorted(category_items, key=lambda item: abs(item[1]), reverse=True)[:MAX_CATEGORIES]
+        warnings.append(f"Showing the {MAX_CATEGORIES} largest categories; additional categories were omitted.")
+    ordered = _sort_items(category_items, sort)
+    labels = [label for label, _ in ordered]
+    groups = sorted({group for _label, group in pairs})
+    series = [{"name": group, "values": [float(pairs.get((label, group), 0.0)) for label in labels]} for group in groups]
+    totals = [sum(item["values"][index] for item in series) for index in range(len(labels))]
+    return labels, series, totals, missing_values, len(labels)
+
+
 def _title(chart_type: str, **parts: str | None) -> str:
     if chart_type == "bar":
         value = parts.get("y")
@@ -346,6 +419,7 @@ def _scatter(
     group_column: str | None,
     opacity: float,
     point_size: int,
+    color_column: str | None,
     warnings: list[str],
 ) -> tuple[dict[str, Any], int]:
     x_values = _finite_numeric(frame[x_column])
@@ -353,6 +427,8 @@ def _scatter(
     working = pd.DataFrame({"x": x_values, "y": y_values})
     if group_column:
         working["group"] = frame[group_column].map(_category_text)
+    if color_column:
+        working["color_value"] = _finite_numeric(frame[color_column])
     valid = working.dropna(subset=["x", "y"])
     missing = int(len(frame) - len(valid))
     if missing:
@@ -387,6 +463,8 @@ def _scatter(
         point: dict[str, Any] = {"x": float(row["x"]), "y": float(row["y"])}
         if group_column:
             point["group"] = str(row["group"])
+        if color_column and _as_float(row.get("color_value")) is not None:
+            point["color_value"] = _as_float(row["color_value"])
         points.append(point)
     groups = sorted({point["group"] for point in points if "group" in point}) if group_column else []
     return {
@@ -394,6 +472,7 @@ def _scatter(
         "x_label": x_column,
         "y_label": y_column,
         "group_label": group_column,
+        "color_label": color_column,
         "groups": groups,
         "opacity": opacity,
         "point_size": point_size,
@@ -407,6 +486,7 @@ def _line(
     x_type: str,
     aggregation: str,
     sort: str,
+    group_column: str | None,
     warnings: list[str],
 ) -> tuple[dict[str, Any], int, int]:
     y_values = _finite_numeric(frame[y_column])
@@ -419,6 +499,8 @@ def _line(
         x_values = _finite_numeric(frame[x_column])
 
     working = pd.DataFrame({"x": x_values, "y": y_values, "order": range(len(frame))})
+    if group_column:
+        working["group"] = frame[group_column].map(_category_text)
     valid = working.dropna(subset=["x", "y"])
     missing = int(len(frame) - len(valid))
     if missing:
@@ -435,28 +517,46 @@ def _line(
             "sort": sort,
         }, 0, 0
 
+    if group_column:
+        group_counts = valid["group"].value_counts()
+        if len(group_counts) > MAX_SCATTER_GROUPS:
+            kept = set(group_counts.head(MAX_SCATTER_GROUPS - 1).index)
+            valid = valid.copy()
+            valid.loc[~valid["group"].isin(kept), "group"] = "Other"
+            warnings.append(
+                f"Showing the {MAX_SCATTER_GROUPS - 1} most frequent line series; remaining groups are combined into Other."
+            )
+
+    group_keys = ["group", "x"] if group_column else "x"
     if aggregation == "count":
-        grouped = valid.groupby("x", sort=False)["y"].count()
+        grouped = valid.groupby(group_keys, sort=False)["y"].count()
     elif aggregation == "sum":
-        grouped = valid.groupby("x", sort=False)["y"].sum(min_count=1)
+        grouped = valid.groupby(group_keys, sort=False)["y"].sum(min_count=1)
     else:
-        grouped = valid.groupby("x", sort=False)["y"].agg(aggregation)
+        grouped = valid.groupby(group_keys, sort=False)["y"].agg(aggregation)
 
     points: list[dict[str, Any]] = []
-    for x_value, y_value in grouped.items():
+    for grouped_key, y_value in grouped.items():
         y_number = _as_float(y_value)
         if y_number is None:
             continue
+        if group_column:
+            group_value, x_value = grouped_key
+        else:
+            x_value = grouped_key
         if x_type == "datetime":
             x_value = pd.Timestamp(x_value).isoformat()
         else:
             x_value = float(x_value)
-        points.append({"x": x_value, "y": y_number})
+        point = {"x": x_value, "y": y_number}
+        if group_column:
+            point["group"] = str(group_value)
+        points.append(point)
 
     if sort == "x_desc":
-        points.sort(key=lambda point: point["x"], reverse=True)
+        points.sort(key=lambda point: (point.get("group", ""), point["x"]), reverse=True)
     elif sort == "x_asc":
-        points.sort(key=lambda point: point["x"])
+        points.sort(key=lambda point: (point.get("group", ""), point["x"]))
     # With sort == "none", groupby(sort=False) already preserves first-seen order.
 
     total = len(points)
@@ -470,6 +570,8 @@ def _line(
         "x_type": x_type,
         "aggregation": aggregation,
         "sort": sort,
+        "group_label": group_column,
+        "groups": sorted({point["group"] for point in points if "group" in point}),
     }, int(len(valid)), total
 
 
@@ -623,16 +725,39 @@ def build_visualization(frame: pd.DataFrame, request: dict[str, Any]) -> dict[st
     if chart_type in {"bar", "pie"}:
         x_column = request.get("x_column")
         y_column = request.get("y_column") or None
+        group_column = (request.get("group_column") or None) if chart_type == "bar" else None
         _require_column(profiles, x_column, role="category", field_label="category")
         if y_column:
             _require_column(profiles, y_column, role="numeric", field_label="value column")
+        if group_column:
+            _require_column(profiles, group_column, role="optional_category", field_label="grouping column")
+            if str(group_column) == str(x_column) or str(group_column) == str(y_column):
+                raise VisualizationConfigError("The grouping column must be different from the category and value columns.")
         allowed_sorts = {"none", "category_asc", "category_desc", "value_asc", "value_desc"}
         if sort not in allowed_sorts:
             raise VisualizationConfigError("Unsupported sorting option for this chart.")
-        items, missing_values, omitted = _aggregate_categories(
-            prepared, str(x_column), y_column, aggregation, sort, warnings
-        )
-        values = [value for _, value in items]
+        if group_column:
+            labels, series, values, missing_values, _category_count = _aggregate_grouped_categories(
+                prepared, str(x_column), y_column, str(group_column), aggregation, sort, warnings
+            )
+            rows_used = int(len(prepared))
+            data = {
+                "labels": labels,
+                "values": values,
+                "series": series,
+                "x_label": str(x_column),
+                "y_label": y_column,
+                "group_label": str(group_column),
+                "aggregation": aggregation,
+                "sort": sort,
+                "omitted_categories": max(0, int(profiles[str(x_column)]["unique_count"]) - len(labels)),
+            }
+            omitted = int(data["omitted_categories"])
+        else:
+            items, missing_values, omitted = _aggregate_categories(
+                prepared, str(x_column), y_column, aggregation, sort, warnings
+            )
+            values = [value for _, value in items]
         if chart_type == "pie":
             if any(value < 0 for value in values):
                 raise VisualizationConfigError("Pie chart values must be non-negative.")
@@ -652,15 +777,19 @@ def build_visualization(frame: pd.DataFrame, request: dict[str, Any]) -> dict[st
             if omitted:
                 warnings.append("Percentages are calculated from the displayed groups only.")
         else:
-            data = {
-                "labels": [label for label, _ in items],
-                "values": [float(value) for value in values],
-                "x_label": str(x_column),
-                "y_label": y_column,
-                "aggregation": aggregation,
-                "omitted_categories": omitted,
-            }
-        rows_used = int(len(prepared))
+            if group_column:
+                data["values"] = [float(value) for value in values]
+            else:
+                data = {
+                    "labels": [label for label, _ in items],
+                    "values": [float(value) for value in values],
+                    "x_label": str(x_column),
+                    "y_label": y_column,
+                    "aggregation": aggregation,
+                    "omitted_categories": omitted,
+                }
+        if not group_column:
+            rows_used = int(len(prepared))
         title = _title(chart_type, x=str(x_column), y=y_column, aggregation=aggregation)
 
     elif chart_type == "histogram":
@@ -676,6 +805,7 @@ def build_visualization(frame: pd.DataFrame, request: dict[str, Any]) -> dict[st
         x_column = request.get("x_column")
         y_column = request.get("y_column")
         group_column = request.get("group_column") or None
+        color_column = request.get("color_column") or None
         _require_column(profiles, x_column, role="numeric", field_label="X-axis")
         _require_column(profiles, y_column, role="numeric", field_label="Y-axis")
         if str(x_column) == str(y_column):
@@ -684,8 +814,12 @@ def build_visualization(frame: pd.DataFrame, request: dict[str, Any]) -> dict[st
             _require_column(profiles, group_column, role="optional_category", field_label="grouping column")
             if str(group_column) in {str(x_column), str(y_column)}:
                 raise VisualizationConfigError("The grouping column must be different from the X and Y columns.")
+        if color_column:
+            _require_column(profiles, color_column, role="numeric", field_label="colour value")
+            if str(color_column) in {str(x_column), str(y_column)}:
+                raise VisualizationConfigError("The colour value column must be different from the X and Y columns.")
         data, total_valid = _scatter(
-            prepared, str(x_column), str(y_column), group_column, opacity, point_size, warnings
+            prepared, str(x_column), str(y_column), group_column, opacity, point_size, color_column, warnings
         )
         missing_values = int(len(prepared) - total_valid)
         rows_used = int(len(data["points"]))
@@ -695,10 +829,15 @@ def build_visualization(frame: pd.DataFrame, request: dict[str, Any]) -> dict[st
     elif chart_type == "line":
         x_column = request.get("x_column")
         y_column = request.get("y_column")
+        group_column = request.get("group_column") or None
         x_profile = _require_column(profiles, x_column, role="numeric_or_datetime", field_label="X-axis")
         _require_column(profiles, y_column, role="numeric", field_label="Y-axis")
         if str(x_column) == str(y_column):
             raise VisualizationConfigError("Line chart X and Y axes must be different columns.")
+        if group_column:
+            _require_column(profiles, group_column, role="optional_category", field_label="grouping column")
+            if str(group_column) in {str(x_column), str(y_column)}:
+                raise VisualizationConfigError("The line grouping column must be different from X and Y columns.")
         if sort not in {"none", "x_asc", "x_desc"}:
             raise VisualizationConfigError("Unsupported sorting option for a line chart.")
         data, total_valid, total_points = _line(
@@ -708,6 +847,7 @@ def build_visualization(frame: pd.DataFrame, request: dict[str, Any]) -> dict[st
             x_profile["semantic_type"],
             aggregation,
             sort,
+            group_column,
             warnings,
         )
         missing_values = int(len(prepared) - total_valid)

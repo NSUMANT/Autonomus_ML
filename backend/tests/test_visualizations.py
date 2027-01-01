@@ -110,6 +110,64 @@ def test_pie_chart_counts_values_and_percentages(client: TestClient, register_an
     assert abs(sum(data["percentages"]) - 100) < 0.1
 
 
+def test_scatter_numerical_colour_and_grouped_line_series(client: TestClient, register_and_login):
+    token, _ = register_and_login("Alice", "alice@example.com")
+    dataset = upload_csv(client, token, "sales.csv", SAMPLE_CSV)
+
+    grouped_bar = client.post(
+        "/visualizations/generate",
+        headers=headers(token),
+        json={
+            "dataset_id": dataset["id"],
+            "chart_type": "bar",
+            "x_column": "region",
+            "y_column": "revenue",
+            "group_column": "active",
+            "aggregation": "sum",
+        },
+    )
+    assert grouped_bar.status_code == 200, grouped_bar.text
+    grouped_data = grouped_bar.json()["data"]
+    assert len(grouped_data["series"]) == 2
+    assert len(grouped_data["labels"]) == len(grouped_data["values"])
+    assert grouped_data["group_label"] == "active"
+
+    scatter = client.post(
+        "/visualizations/generate",
+        headers=headers(token),
+        json={
+            "dataset_id": dataset["id"],
+            "chart_type": "scatter",
+            "x_column": "revenue",
+            "y_column": "units",
+            "color_column": "rating",
+        },
+    )
+    assert scatter.status_code == 200, scatter.text
+    scatter_data = scatter.json()["data"]
+    assert scatter_data["color_label"] == "rating"
+    assert len(scatter_data["points"]) == 6
+    assert sum("color_value" in point for point in scatter_data["points"]) == 5
+
+    line = client.post(
+        "/visualizations/generate",
+        headers=headers(token),
+        json={
+            "dataset_id": dataset["id"],
+            "chart_type": "line",
+            "x_column": "ordered_on",
+            "y_column": "revenue",
+            "group_column": "region",
+            "aggregation": "mean",
+            "sort": "x_asc",
+        },
+    )
+    assert line.status_code == 200, line.text
+    line_data = line.json()["data"]
+    assert line_data["groups"] == ["East", "North", "South", "West"]
+    assert all("group" in point for point in line_data["points"])
+
+
 def test_histogram_bins_and_box_plot_groups(client: TestClient, register_and_login):
     token, _ = register_and_login("Alice", "alice@example.com")
     dataset = upload_csv(client, token, "sales.csv", SAMPLE_CSV)

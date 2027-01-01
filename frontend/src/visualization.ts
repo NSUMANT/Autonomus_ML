@@ -12,6 +12,7 @@ export type ChartConfig = {
   xColumn: string
   yColumn: string
   groupColumn: string
+  colorColumn: string
   heatmapColumns: string[]
   aggregation: Aggregation
   sort: SortOption
@@ -19,6 +20,79 @@ export type ChartConfig = {
   opacity: number
   pointSize: number
   correlation: 'pearson' | 'spearman'
+}
+
+export type ChartAppearance = {
+  colorMode: 'single' | 'individual' | 'palette'
+  palette: string
+  singleColor: string
+  categoryColors: Record<string, string>
+  backgroundColor: string
+  title: string
+  subtitle: string
+  xAxisLabel: string
+  yAxisLabel: string
+  titleSize: number
+  showAxisLabels: boolean
+  showGrid: boolean
+  showLegend: boolean
+  legendPosition: 'top' | 'bottom' | 'right'
+  showDataLabels: boolean
+  showTooltip: boolean
+  barBorderColor: string
+  barGap: number
+  barLayout: 'grouped' | 'stacked'
+  donutSize: number
+  lineWidth: number
+  markerSize: number
+  showMarkers: boolean
+  chartHeight: number
+  categoryFilter: string
+  categoryLimit: number
+}
+
+export const chartPalettes: { id: string; label: string; colors: string[] }[] = [
+  { id: 'forest', label: 'Forest', colors: ['#315b3e', '#4f8f63', '#79a88b', '#a9c8ae', '#6b8061', '#c3d1b8', '#3d7152', '#8fbd96', '#55745e', '#d0dfc9', '#426b4e', '#6e9976'] },
+  { id: 'stone', label: 'Stone', colors: ['#262b28', '#4c5750', '#6f7d74', '#929d95', '#bbc2bd', '#35443a', '#77867c', '#a3ada6', '#53635a', '#d1d5d1', '#657269', '#87938b'] },
+  { id: 'coastal', label: 'Coastal', colors: ['#234f59', '#36788a', '#58a0a2', '#8fc3b5', '#b7d9c5', '#315c73', '#5788a1', '#81aeb1', '#3f6d66', '#c9ddcf', '#457c85', '#719995'] },
+  { id: 'earth', label: 'Earth', colors: ['#674332', '#9a6245', '#c1845d', '#d9a77f', '#6e7560', '#a4a98b', '#8b4c3c', '#bc7660', '#556d57', '#d5c4a3', '#786345', '#9c8a68'] },
+  { id: 'night', label: 'Night', colors: ['#b9d9c0', '#89b99a', '#d6c39d', '#9cc7dc', '#d7a8a2', '#b8aed7', '#8bc5c0', '#e0d7b3', '#c3b7e1', '#9cbbd1', '#d5b4ca', '#a8d1ad'] },
+]
+
+export const defaultAppearance: ChartAppearance = {
+  colorMode: 'palette',
+  palette: 'forest',
+  singleColor: '#4f8f63',
+  categoryColors: {},
+  backgroundColor: '#ffffff',
+  title: '',
+  subtitle: '',
+  xAxisLabel: '',
+  yAxisLabel: '',
+  titleSize: 23,
+  showAxisLabels: true,
+  showGrid: true,
+  showLegend: true,
+  legendPosition: 'bottom',
+  showDataLabels: false,
+  showTooltip: true,
+  barBorderColor: '#ffffff',
+  barGap: 24,
+  barLayout: 'grouped',
+  donutSize: 34,
+  lineWidth: 2.5,
+  markerSize: 3,
+  showMarkers: true,
+  chartHeight: 390,
+  categoryFilter: '',
+  categoryLimit: 30,
+}
+
+export function suggestedCategoryColor(label: string, index: number, paletteId: string) {
+  const colors = chartPalettes.find((palette) => palette.id === paletteId)?.colors ?? COLOR_PALETTE
+  let hash = 0
+  for (let cursor = 0; cursor < label.length; cursor += 1) hash = (hash * 31 + label.charCodeAt(cursor)) | 0
+  return colors[Math.abs(hash || index) % colors.length]
 }
 
 export const chartTypeOptions: { value: VisualizationChartType; label: string; description: string }[] = [
@@ -94,6 +168,7 @@ export function defaultConfig(chartType: VisualizationChartType, info: Visualiza
     xColumn: '',
     yColumn: '',
     groupColumn: '',
+    colorColumn: '',
     heatmapColumns: numeric.slice(0, 4).map((column) => column.name),
     aggregation: 'count',
     sort: 'none',
@@ -165,6 +240,10 @@ export function validateConfig(
     if (!isCategoricalColumn(info, config.xColumn)) return 'Select a categorical or low-cardinality category column.'
     if (config.yColumn && !isNumericColumn(info, config.yColumn)) return 'The value column must be numerical.'
     if (!config.yColumn && config.aggregation !== 'count') return 'Select a numerical value column for this aggregation.'
+    if (chartType === 'bar' && config.groupColumn) {
+      if (!isCategoricalColumn(info, config.groupColumn)) return 'The grouping column must be categorical.'
+      if (config.groupColumn === config.xColumn || config.groupColumn === config.yColumn) return 'The grouping column must differ from the category and value columns.'
+    }
     return null
   }
   if (chartType === 'histogram') {
@@ -185,6 +264,10 @@ export function validateConfig(
         return 'The grouping column must differ from the axes.'
       }
     }
+    if (config.colorColumn) {
+      if (!isNumericColumn(info, config.colorColumn)) return 'The color-by-value column must be numerical.'
+      if (config.colorColumn === config.xColumn || config.colorColumn === config.yColumn) return 'Choose a third numerical column to color points by value.'
+    }
     return null
   }
   if (chartType === 'line') {
@@ -192,6 +275,10 @@ export function validateConfig(
     if (!isNumericOrDateColumn(info, config.xColumn)) return 'The line X-axis must be numerical or date/time.'
     if (!isNumericColumn(info, config.yColumn)) return 'The line Y-axis must be numerical.'
     if (config.xColumn === config.yColumn) return 'Choose different X and Y columns.'
+    if (config.groupColumn) {
+      if (!isCategoricalColumn(info, config.groupColumn)) return 'The line grouping column must be categorical.'
+      if (config.groupColumn === config.xColumn || config.groupColumn === config.yColumn) return 'The line grouping column must differ from the axes.'
+    }
     return null
   }
   if (chartType === 'box') {
@@ -224,6 +311,7 @@ export function buildVisualizationRequest(
       y_column: config.yColumn || null,
       aggregation: config.aggregation,
       sort: config.sort,
+      group_column: chartType === 'bar' ? config.groupColumn || null : null,
     }
   }
   if (chartType === 'histogram') {
@@ -235,6 +323,7 @@ export function buildVisualizationRequest(
       x_column: config.xColumn,
       y_column: config.yColumn,
       group_column: config.groupColumn || null,
+      color_column: config.colorColumn || null,
       opacity: config.opacity,
       point_size: config.pointSize,
     }
@@ -246,6 +335,7 @@ export function buildVisualizationRequest(
       y_column: config.yColumn,
       aggregation: config.aggregation,
       sort: config.sort,
+      group_column: config.groupColumn || null,
     }
   }
   if (chartType === 'box') {

@@ -129,6 +129,7 @@ class VisualizationRequest(BaseModel):
     x_column: str | None = Field(default=None, max_length=255)
     y_column: str | None = Field(default=None, max_length=255)
     group_column: str | None = Field(default=None, max_length=255)
+    color_column: str | None = Field(default=None, max_length=255)
     columns: list[str] = Field(default_factory=list, max_length=8)
     aggregation: Literal["count", "sum", "mean", "min", "max"] = "count"
     sort: Literal[
